@@ -9,12 +9,13 @@ import {
   type FeedbackResponseList,
   type FeedbackStatus,
   feedbackQueryToSearchParams,
+  type MediaAttachment,
   networkErrorFromException,
   type SitepingStore,
   toFeedbackUpdate,
   withSearchParams,
 } from "@siteping/core";
-import type { EndpointSourceOptions, InboxRecord, InboxSource } from "./types.js";
+import type { EndpointSourceOptions, InboxRecord, InboxSource, InboxUploadOptions } from "./types.js";
 
 // ---------------------------------------------------------------------------
 // Date revival — API responses carry ISO strings, the inbox works with Dates
@@ -113,6 +114,7 @@ export function createEndpointSource(options: EndpointSourceOptions): InboxSourc
         capabilities: {
           comments: body.capabilities?.comments === true,
           deleteComments: body.capabilities?.deleteComments === true,
+          attachments: body.capabilities?.attachments ?? null,
         },
       };
     },
@@ -143,6 +145,19 @@ export function createEndpointSource(options: EndpointSourceOptions): InboxSourc
         body: JSON.stringify({ ...input, projectName, feedbackId }),
       });
       return reviveComment(await parseJsonAs<CommentResponse>(response));
+    },
+
+    // A file is the body of its POST, its type the `Content-Type` — or, with
+    // `direct`, goes straight to the storage the endpoint signs it for. The
+    // transport loads with the first upload: most inbox sessions attach nothing.
+    async uploadAttachment(file: File, projectName: string, options: InboxUploadOptions): Promise<MediaAttachment> {
+      const { uploadOverHttp } = await import("./upload.js");
+      return uploadOverHttp(file, projectName, options, {
+        endpoint,
+        buildHeaders,
+        request,
+        customFetch: fetchFn !== undefined,
+      });
     },
 
     async removeComment(feedbackId: string, projectName: string, commentId: string): Promise<void> {

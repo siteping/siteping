@@ -20,6 +20,13 @@ import {
   IDENTITY_FIELD_MAX_LENGTH,
   PROJECT_NAME_MAX_LENGTH,
 } from "@siteping/core";
+import {
+  ATTACHMENT_KINDS,
+  ATTACHMENT_MIME_TYPES,
+  ATTACHMENT_NAME_MAX_LENGTH,
+  ATTACHMENT_URL_MAX_LENGTH,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+} from "@siteping/core/attachments";
 import * as zod from "zod";
 import { MAX_VALIDATION_ISSUES } from "./constants.js";
 
@@ -114,6 +121,19 @@ export const screenshotRegionSchema = z.object({
   hPct: z.number().min(0).max(1),
 });
 
+// An uploaded image or video, as the media route answered it. The handler
+// then checks that its storage owns the URL and stamps `kind` from
+// `mimeType`, so neither is taken on the client's word.
+export const attachmentSchema = z.object({
+  url: z.url({ protocol: /^https?$/ }).max(ATTACHMENT_URL_MAX_LENGTH),
+  mimeType: z.enum(ATTACHMENT_MIME_TYPES),
+  kind: z.enum(ATTACHMENT_KINDS),
+  name: z.string().trim().min(1).max(ATTACHMENT_NAME_MAX_LENGTH),
+  size: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+});
+
+const attachmentsSchema = boundedArray(attachmentSchema, MAX_ATTACHMENTS_PER_MESSAGE).optional();
+
 // Restrict to URL-safe identifiers. The widget generates UUIDs (or a
 // Date+Math.random fallback), both of which match. Anything outside this
 // alphabet — `..`, `/`, NUL, etc. — would be a path-traversal vector wherever
@@ -167,6 +187,8 @@ export const feedbackCreateSchema = z.object({
   // this when `captureDiagnostics` is enabled; null + omitted are both
   // accepted so existing clients keep working unchanged.
   diagnostics: diagnosticsSchema.nullable().optional(),
+  // Optional uploaded images and videos (see the media route).
+  attachments: attachmentsSchema,
 });
 
 // The id of a record a request names: one the store generated (a cuid, a
@@ -177,20 +199,61 @@ const recordIdSchema = z.string().min(1).max(200);
 
 // `feedbackId` names the thread — its presence is what routes a POST here
 // rather than to `feedbackCreateSchema`.
-export const commentCreateSchema = z.object({
+export const commentCreateSchema = z
+  .object({
+    projectName: z.string().min(1).max(PROJECT_NAME_MAX_LENGTH),
+    feedbackId: recordIdSchema,
+    // Trimmed, so a whitespace-only reply is a 400 rather than an empty bubble —
+    // unless it carries attachments: a screenshot or a recording says enough.
+    body: z.string().trim().max(COMMENT_BODY_MAX_LENGTH),
+    authorName: z.string().min(1).max(IDENTITY_FIELD_MAX_LENGTH),
+    // The widget's reviewers always have an email; a dashboard user may have
+    // none on file, sent as "". Anything else must be a real address.
+    authorEmail: z.union([z.literal(""), z.email({ pattern: EMAIL_PATTERN }).max(IDENTITY_FIELD_MAX_LENGTH)]),
+    // A claim, not a fact: the handler keeps "team" only when the access
+    // policy vouches for the caller.
+    authorRole: z.enum(COMMENT_AUTHOR_ROLES).default("client"),
+    clientId: clientIdSchema,
+    // Optional uploaded images and videos (see the media route).
+    attachments: attachmentsSchema,
+  })
+  .refine((comment) => comment.body.length > 0 || (comment.attachments?.length ?? 0) > 0, {
+    path: ["body"],
+    message: "A reply needs text or an attachment",
+  });
+
+// The media route's query: the project the upload is for, and the file's name.
+export const mediaUploadQuerySchema = z.object({
   projectName: z.string().min(1).max(PROJECT_NAME_MAX_LENGTH),
-  feedbackId: recordIdSchema,
-  // Trimmed, so a whitespace-only reply is a 400 rather than an empty bubble.
-  body: z.string().trim().min(1).max(COMMENT_BODY_MAX_LENGTH),
-  authorName: z.string().min(1).max(IDENTITY_FIELD_MAX_LENGTH),
-  // The widget's reviewers always have an email; a dashboard user may have
-  // none on file, sent as "". Anything else must be a real address.
-  authorEmail: z.union([z.literal(""), z.email({ pattern: EMAIL_PATTERN }).max(IDENTITY_FIELD_MAX_LENGTH)]),
-  // A claim, not a fact: the handler keeps "team" only when the access
-  // policy vouches for the caller.
-  authorRole: z.enum(COMMENT_AUTHOR_ROLES).default("client"),
+  // The clientId of the message that will carry the file: the storage binds
+  // the file to it, and only that message may then store it.
   clientId: clientIdSchema,
+  // A display name only: the stored key is random. Clients shorten longer names.
+  name: z.string().trim().min(1).max(ATTACHMENT_NAME_MAX_LENGTH).default("attachment"),
 });
+
+// A direct upload (`MediaStorage.createUpload`), in two steps: `start` signs
+// an upload of the declared type and size, which the client then sends to
+// the storage itself; `finish` checks what arrived and answers the attachment.
+const directUploadTargetSchema = {
+  projectName: z.string().min(1).max(PROJECT_NAME_MAX_LENGTH),
+  clientId: clientIdSchema,
+  name: z.string().trim().min(1).max(ATTACHMENT_NAME_MAX_LENGTH).default("attachment"),
+  mimeType: z.string().min(1).max(200),
+};
+
+export const directUploadSchema = z.discriminatedUnion("upload", [
+  z.object({
+    upload: z.literal("start"),
+    ...directUploadTargetSchema,
+    size: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  }),
+  z.object({
+    upload: z.literal("finish"),
+    ...directUploadTargetSchema,
+    url: z.url({ protocol: /^https?$/ }).max(ATTACHMENT_URL_MAX_LENGTH),
+  }),
+]);
 
 export const commentDeleteSchema = z.object({
   projectName: z.string().min(1).max(PROJECT_NAME_MAX_LENGTH),

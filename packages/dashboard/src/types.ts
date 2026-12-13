@@ -1,4 +1,6 @@
 import type {
+  AttachmentCapabilities,
+  AttachmentMimeType,
   CommentCreateInput,
   CommentPermissions,
   CommentRecord,
@@ -7,6 +9,7 @@ import type {
   FeedbackRecord,
   FeedbackStatus,
   FeedbackType,
+  MediaAttachment,
   SitepingCapabilities,
   SitepingHeadersOption,
   SitepingLocale,
@@ -78,6 +81,29 @@ export interface InboxSource {
   addComment?(feedbackId: string, projectName: string, input: CommentCreateInput): Promise<InboxComment>;
   /** Optional — delete a reply from a feedback's thread. `projectName` comes second, as in every method here. */
   removeComment?(feedbackId: string, projectName: string, commentId: string): Promise<void>;
+  /**
+   * Optional — upload an image or a video for a reply to carry, and resolve
+   * the attachment. Offered only when the list advertises
+   * `capabilities.attachments`.
+   */
+  uploadAttachment?(file: File, projectName: string, options: InboxUploadOptions): Promise<MediaAttachment>;
+}
+
+/** Options of `InboxSource.uploadAttachment`. */
+export interface InboxUploadOptions {
+  /** The file's attachment type, sent as its `Content-Type`. */
+  mimeType: AttachmentMimeType;
+  /** The `clientId` of the reply that will carry the file: the server admits it on that reply only. */
+  clientId: string;
+  /** Upload progress, 0 to 1 — when the transport reports it. */
+  onProgress?: ((fraction: number) => void) | undefined;
+  /** Aborts the upload. */
+  signal?: AbortSignal | undefined;
+  /**
+   * Send the file straight to the storage — when the server advertises
+   * `capabilities.attachments.directUpload` — rather than through its media route.
+   */
+  direct?: boolean | undefined;
 }
 
 /** Options accepted by `createEndpointSource`. */
@@ -318,7 +344,15 @@ export interface InboxState {
    * when omitted. Does nothing for a record the inbox does not hold, or
    * whose `permissionsOf` refuses it.
    */
-  addComment(id: string, body: string, clientId?: string): Promise<void>;
+  addComment(id: string, body: string, clientId?: string, attachments?: MediaAttachment[]): Promise<void>;
+  /**
+   * What a reply may carry — `null` when it carries no files: no reply
+   * possible, a source without `uploadAttachment`, or an endpoint that
+   * advertises no attachments.
+   */
+  attachments: AttachmentCapabilities | null;
+  /** Upload a file for a reply — see `InboxSource.uploadAttachment`. Rejects when `attachments` is `null`. */
+  uploadAttachment(file: File, options: InboxUploadOptions): Promise<MediaAttachment>;
   /**
    * Delete a reply once the source confirms it. Rejects after `onError`.
    * Does nothing for a record the inbox does not hold, or when

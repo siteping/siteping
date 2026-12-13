@@ -14,6 +14,7 @@
  * plus its storage specifics.
  */
 
+import type { AttachmentScope } from "./attachments.js";
 import { applyFeedbackFilters } from "./filters.js";
 import type {
   AnnotationCreateInput,
@@ -69,7 +70,14 @@ export function buildAnnotationRecord(
   };
 }
 
-/** Build a persisted `CommentRecord` from its create input — stamps identity, thread and timestamp. */
+/**
+ * Build a persisted `CommentRecord` from its create input — stamps identity,
+ * thread and timestamp. `attachments` only when the input carries it (the
+ * handler sends it only for a reply with files): a store written before
+ * attachments returns this record from a write and reads its rows back
+ * without the key, and the two must match. A store that keeps attachments
+ * returns `[]` for none itself, as `createCollectionStore` does.
+ */
 export function buildCommentRecord(
   input: CommentCreateInput,
   ctx: { id: string; feedbackId: string; now?: Date },
@@ -83,6 +91,7 @@ export function buildCommentRecord(
     authorRole: input.authorRole,
     clientId: input.clientId,
     createdAt: ctx.now ?? new Date(),
+    ...(input.attachments !== undefined && { attachments: input.attachments }),
   };
 }
 
@@ -94,6 +103,8 @@ export function buildCommentRecord(
  * with a `ScreenshotStorage` upload first and override `screenshotUrl`.
  * It leaves `comments` out, so the record minus its `annotations` stays an
  * insertable feedback row; a store with threads returns `comments: []` itself.
+ * Likewise `attachments`, set only when the input carries it — see
+ * {@link buildCommentRecord}.
  */
 export function buildFeedbackRecord(
   input: FeedbackCreateInput,
@@ -122,7 +133,22 @@ export function buildFeedbackRecord(
     screenshotUrl: input.screenshotDataUrl ?? null,
     screenshotRegion: input.screenshotRegion ?? null,
     diagnostics: input.diagnostics ?? null,
+    ...(input.attachments !== undefined && { attachments: input.attachments }),
   };
+}
+
+/**
+ * The attachment URLs a stored `attachments` value holds, whatever it is: a
+ * list of attachments as the stores write it, or anything a database
+ * returns for a corrupt or legacy row (ignored).
+ */
+export function attachmentUrlsIn(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) =>
+    typeof item === "object" && item !== null && typeof (item as { url?: unknown }).url === "string"
+      ? [(item as { url: string }).url]
+      : [],
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +195,7 @@ export interface CollectionStoreBackend {
 /**
  * A `SitepingStore` with the optional `verifyProjectOwnership` guaranteed —
  * what `createCollectionStore` returns, which also guarantees
- * `createFeedbackIfAbsent`.
+ * `createFeedbackIfAbsent` and `attachmentUrls`.
  */
 export type CollectionStore = SitepingStore & Required<Pick<SitepingStore, "verifyProjectOwnership">>;
 
@@ -229,13 +255,18 @@ export type CollectionStore = SitepingStore & Required<Pick<SitepingStore, "veri
 export function createCollectionStore(
   backend: CollectionStoreBackend & { comments: true },
 ): CollectionStore &
-  Required<Pick<SitepingStore, "createFeedbackIfAbsent" | "addComment" | "addCommentIfAbsent" | "deleteComment">>;
+  Required<
+    Pick<
+      SitepingStore,
+      "createFeedbackIfAbsent" | "attachmentUrls" | "addComment" | "addCommentIfAbsent" | "deleteComment"
+    >
+  >;
 export function createCollectionStore(
   backend: CollectionStoreBackend,
-): CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent">>;
+): CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent" | "attachmentUrls">>;
 export function createCollectionStore(
   backend: CollectionStoreBackend,
-): CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent">> {
+): CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent" | "attachmentUrls">> {
   // Every mutation is a load → modify → persist cycle over the WHOLE
   // snapshot, so two interleaved mutations would start from the same
   // snapshot and the last persist would silently drop the other's change
@@ -268,10 +299,14 @@ export function createCollectionStore(
       const existing = feedbacks.find((f) => f.clientId === data.clientId);
       if (existing) return { feedback: existing, created: false };
 
-      const record: FeedbackRecord = buildFeedbackRecord(data, {
-        id: backend.generateId(),
-        annotationId: () => backend.generateId(),
-      });
+      const record: FeedbackRecord = {
+        ...buildFeedbackRecord(data, {
+          id: backend.generateId(),
+          annotationId: () => backend.generateId(),
+        }),
+        // The engine keeps attachments (`attachmentUrls`): none reads as [].
+        attachments: data.attachments ?? [],
+      };
       if (backend.comments) record.comments = [];
 
       const next = [record, ...feedbacks];
@@ -285,7 +320,7 @@ export function createCollectionStore(
       return { feedback: record, created: true };
     });
 
-  const store: CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent">> = {
+  const store: CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent" | "attachmentUrls">> = {
     createFeedbackIfAbsent,
 
     async createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord> {
@@ -333,6 +368,29 @@ export function createCollectionStore(
       const fb = (await backend.load()).find((f) => f.id === id);
       return fb !== undefined && fb.projectName === projectName;
     },
+
+    // Records keep their attachments whole, like every other field.
+    async attachmentUrls(scope: AttachmentScope): Promise<string[]> {
+      const feedbacks = await backend.load();
+      const urlsOf = (records: ReadonlyArray<{ attachments?: unknown }>) =>
+        records.flatMap((record) => attachmentUrlsIn(record.attachments));
+      switch (scope.kind) {
+        case "all":
+          return feedbacks.flatMap((f) => [...urlsOf([f]), ...urlsOf(f.comments ?? [])]);
+        case "project":
+          return feedbacks
+            .filter((f) => f.projectName === scope.projectName)
+            .flatMap((f) => [...urlsOf([f]), ...urlsOf(f.comments ?? [])]);
+        case "feedback": {
+          const feedback = feedbacks.find((f) => f.id === scope.id);
+          return feedback ? [...urlsOf([feedback]), ...urlsOf(feedback.comments ?? [])] : [];
+        }
+        case "comment": {
+          const thread = feedbacks.find((f) => f.id === scope.feedbackId)?.comments ?? [];
+          return urlsOf(thread.filter((c) => c.id === scope.commentId));
+        }
+      }
+    },
   };
   if (!backend.comments) return store;
 
@@ -352,7 +410,10 @@ export function createCollectionStore(
         throw new StoreLimitError(`A thread holds at most ${MAX_COMMENTS_PER_FEEDBACK} client comments`);
       }
 
-      const comment = buildCommentRecord(data, { id: backend.generateId(), feedbackId });
+      const comment = {
+        ...buildCommentRecord(data, { id: backend.generateId(), feedbackId }),
+        attachments: data.attachments ?? [],
+      };
       const updated: FeedbackRecord = { ...current, comments: [...thread, comment] };
       await backend.persist(feedbacks.map((f) => (f === current ? updated : f)));
       return { comment, created: true };

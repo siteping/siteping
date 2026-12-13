@@ -1,4 +1,4 @@
-import { HTTP_STATUS_FORBIDDEN, HTTP_STATUS_NOT_FOUND } from "../constants/http.js";
+import { HTTP_STATUS_FORBIDDEN, HTTP_STATUS_NOT_FOUND, HTTP_STATUS_RANGE_NOT_SATISFIABLE } from "../constants/http.js";
 import {
   S3_ACCESS_DENIED_ERROR_CODE,
   S3_DEFAULT_REGION,
@@ -11,7 +11,7 @@ import { ObjectStoreRequestError, sendBackendRequest } from "../core/http.js";
 import type { ScreenshotObjectStore } from "../core/object-store.js";
 import { assertHeaderValue, assertRequiredString, assertTimeoutMs } from "../core/option-checks.js";
 import { createPublicUrlMapping } from "../core/public-url.js";
-import { encodeRfc3986, type SigV4Credentials, sha256Hex, signS3Request } from "./sigv4.js";
+import { encodeRfc3986, presignS3Request, type SigV4Credentials, sha256Hex, signS3Request } from "./sigv4.js";
 
 export interface S3ObjectStoreOptions extends SigV4Credentials {
   /**
@@ -88,6 +88,59 @@ function describeS3Error(errorBody: string): string | undefined {
   if (code === undefined) return undefined;
   const message = S3_ERROR_MESSAGE_PATTERN.exec(errorBody)?.[1]?.trim();
   return message ? `${code}: ${message}` : code;
+}
+
+/** The total size a `Content-Range` header ends with (`bytes 0-63/12345`), `null` when absent or unknown. */
+function totalOfContentRange(header: string | null): number | null {
+  const total = /\/(\d+)\s*$/.exec(header ?? "")?.[1];
+  return total === undefined ? null : Number(total);
+}
+
+/** At most `length` first bytes of a body, the rest left unread. */
+async function readHead(response: Response, length: number): Promise<Uint8Array> {
+  const reader = response.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const head = new Uint8Array(length);
+  let filled = 0;
+  try {
+    while (filled < length) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const take = value.subarray(0, length - filled);
+      head.set(take, filled);
+      filled += take.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return head.slice(0, filled);
+}
+
+/** Decode the five XML entities an S3 listing escapes. */
+function xmlText(value: string): string {
+  return value
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+/** The keys, store times and continuation token of one `ListObjectsV2` page. */
+export function parseS3ListPage(xml: string): {
+  objects: Array<{ key: string; storedAt: Date }>;
+  nextContinuationToken: string | null;
+} {
+  const objects: Array<{ key: string; storedAt: Date }> = [];
+  for (const [, contents = ""] of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+    const key = /<Key>([\s\S]*?)<\/Key>/.exec(contents)?.[1];
+    const modified = /<LastModified>([^<]*)<\/LastModified>/.exec(contents)?.[1];
+    const storedAt = modified ? new Date(modified) : new Date(Number.NaN);
+    if (key !== undefined && !Number.isNaN(storedAt.getTime())) objects.push({ key: xmlText(key), storedAt });
+  }
+  const truncated = /<IsTruncated>\s*true\s*<\/IsTruncated>/.test(xml);
+  const token = /<NextContinuationToken>([^<]*)<\/NextContinuationToken>/.exec(xml)?.[1];
+  return { objects, nextContinuationToken: truncated && token ? xmlText(token) : null };
 }
 
 /**
@@ -186,6 +239,81 @@ export function createS3ObjectStore({
     async remove(key) {
       // S3 answers 204 for a missing key; other implementations may answer 404.
       await send("DELETE", key, { acceptStatuses: [HTTP_STATUS_NOT_FOUND] });
+    },
+
+    // `ListObjectsV2`, a page of up to 1,000 keys at a time — for `sweepUnattachedMedia`.
+    async *list(prefix) {
+      let continuationToken: string | null = null;
+      do {
+        const url = new URL(`${endpointBase}/${encodeRfc3986(bucket)}`);
+        url.searchParams.set("list-type", "2");
+        url.searchParams.set("prefix", prefix);
+        if (continuationToken) url.searchParams.set("continuation-token", continuationToken);
+        const headers = await signS3Request(
+          { method: "GET", url, headers: {}, payloadHash: await sha256Hex(new Uint8Array()) },
+          credentials,
+          region,
+          now(),
+        );
+        const response = await sendBackendRequest({
+          backend: "S3",
+          url,
+          init: { method: "GET", headers },
+          fetch,
+          ...(timeoutMs === undefined ? {} : { timeoutMs }),
+          idempotent: true,
+          describeError: describeS3Error,
+        });
+        const page = parseS3ListPage(await response.text());
+        yield* page.objects;
+        continuationToken = page.nextContinuationToken;
+      } while (continuationToken);
+    },
+
+    // A browser upload straight to the bucket (createMediaStorage's directUpload).
+    // Content-Type and Content-Length are signed, so S3 refuses another type
+    // or size; a browser sets Content-Length itself (script may not), so it is
+    // not handed over. Cache-Control goes unsigned, as the AWS SDK leaves it:
+    // a browser or a proxy may rewrite it.
+    async presignPut({ key, contentType, contentLength }, expiresInSeconds) {
+      const url = await presignS3Request(
+        {
+          method: "PUT",
+          url: objectUrl(key),
+          headers: { "content-type": contentType, "content-length": String(contentLength) },
+          expiresInSeconds,
+        },
+        credentials,
+        region,
+        now(),
+      );
+      return { url: url.toString(), headers: { "content-type": contentType, "cache-control": cacheControl } };
+    },
+
+    // A ranged GET: the size from Content-Range, and the first bytes only.
+    async peek(key, length) {
+      const response = await send("GET", key, {
+        headers: { range: `bytes=0-${Math.max(0, length - 1)}` },
+        // 416: an empty object has no byte 0.
+        acceptStatuses: [...getMissingStatuses, HTTP_STATUS_RANGE_NOT_SATISFIABLE],
+      });
+      if (response.status === HTTP_STATUS_NOT_FOUND) return null;
+      if (response.status === HTTP_STATUS_FORBIDDEN) {
+        const errorBody = await response.text().catch(() => "");
+        if (isAccessDeniedError(errorBody)) return null;
+        throw new ObjectStoreRequestError("S3", "GET", objectUrl(key).pathname, response.status, {
+          cause: describeS3Error(errorBody),
+        });
+      }
+      if (response.status === HTTP_STATUS_RANGE_NOT_SATISFIABLE) {
+        await response.body?.cancel().catch(() => undefined);
+        return { size: totalOfContentRange(response.headers.get("content-range")) ?? 0, head: new Uint8Array() };
+      }
+      const ranged = totalOfContentRange(response.headers.get("content-range"));
+      // A 200 is the whole object, its size the Content-Length.
+      const size = ranged ?? Number(response.headers.get("content-length") ?? Number.NaN);
+      const head = await readHead(response, length);
+      return { size: Number.isFinite(size) ? size : head.length, head };
     },
 
     // Lets a private bucket be served through createScreenshotServeHandler.

@@ -24,8 +24,13 @@ const VALID_PRISMA_TYPES = new Set([
 // ---------------------------------------------------------------------------
 
 describe("SITEPING_MODELS structure", () => {
-  it("contains exactly 3 models: SitepingFeedback, SitepingAnnotation and SitepingComment", () => {
-    expect(Object.keys(SITEPING_MODELS)).toEqual(["SitepingFeedback", "SitepingAnnotation", "SitepingComment"]);
+  it("contains exactly 4 models: SitepingFeedback, SitepingAnnotation, SitepingComment and SitepingUploadWindow", () => {
+    expect(Object.keys(SITEPING_MODELS)).toEqual([
+      "SitepingFeedback",
+      "SitepingAnnotation",
+      "SitepingComment",
+      "SitepingUploadWindow",
+    ]);
   });
 });
 
@@ -254,6 +259,7 @@ describe("SitepingComment model", () => {
       "authorEmail",
       "authorRole",
       "clientId",
+      "attachments",
       "createdAt",
     ]);
   });

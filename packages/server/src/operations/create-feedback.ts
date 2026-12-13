@@ -8,6 +8,7 @@ import {
   type SitepingStore,
 } from "@siteping/core";
 import { ERROR_MESSAGES, MAX_ANNOTATIONS_PER_FEEDBACK } from "../constants.js";
+import { checkAttachments, type ResolvedMedia } from "../media.js";
 import type { Notify } from "../notify.js";
 import type { SitepingHandlerBaseOptions, SitepingLifecycleHooks } from "../options.js";
 import type { Pipeline, Scope } from "../pipeline.js";
@@ -17,6 +18,7 @@ interface CreateFeedbackDependencies<Principal> {
   store: SitepingStore;
   pipeline: Pipeline<Principal>;
   notify: Notify<Principal>;
+  media: ResolvedMedia | null;
   beforeCreate: SitepingHandlerBaseOptions<Principal>["beforeCreate"];
   onCreated: SitepingLifecycleHooks<Principal>["onCreated"];
 }
@@ -47,6 +49,9 @@ function toCreateInput(data: FeedbackPayload): FeedbackCreateInput {
     screenshotDataUrl: data.screenshotDataUrl ?? null,
     screenshotRegion: data.screenshotRegion ?? null,
     diagnostics: data.diagnostics ?? null,
+    // Only when there are some: a store written before attachments (1.0) may
+    // spread its input into a driver that knows no such column.
+    ...(data.attachments && data.attachments.length > 0 && { attachments: data.attachments }),
   };
 }
 
@@ -55,6 +60,7 @@ export function createFeedbackOperation<Principal>({
   store,
   pipeline,
   notify,
+  media,
   beforeCreate,
   onCreated,
 }: CreateFeedbackDependencies<Principal>) {
@@ -97,10 +103,13 @@ export function createFeedbackOperation<Principal>({
     if (payload.value.annotations.length > MAX_ANNOTATIONS_PER_FEEDBACK) {
       return pipeline.error(scope, 400, ERROR_MESSAGES.tooManyAnnotations);
     }
+    // Only files this handler stored: a feedback cannot point viewers elsewhere.
+    const attachments = await checkAttachments(media, payload.value.attachments, payload.value.clientId, store);
+    if (!attachments.ok) return pipeline.error(scope, attachments.status, attachments.error);
 
     let input: FeedbackCreateInput;
     try {
-      const validated = toCreateInput(payload.value);
+      const validated = toCreateInput({ ...payload.value, attachments: attachments.value });
       input = beforeCreate ? await beforeCreate(validated, scope.context) : validated;
       const refusal = await pipeline.authorize(scope, { action: "create", projectName: input.projectName });
       if (refusal) return refusal;

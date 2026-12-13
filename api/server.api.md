@@ -8,6 +8,8 @@ Runtime exports (ESM and CJS):
 
 - `SITEPING_PROTOCOL_VERSION: number`
 - `WEBHOOK_EVENTS: object`
+- `createMemoryUploadLimiter: function`
+- `createSharedUploadLimiter: function`
 - `createSitepingHandler: function`
 - `dispatchWebhook: function`
 - `dispatchWebhooks: function`
@@ -16,7 +18,21 @@ Runtime exports (ESM and CJS):
 Types:
 
 ```ts
+export interface AttachmentCapabilities {
+    directUpload?: boolean;
+    maxImageBytes: number;
+    maxPerMessage: number;
+    maxVideoBytes: number;
+    mimeTypes: AttachmentMimeType[];
+    recording?: boolean;
+}
+
+export type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+export type AttachmentMimeType = (typeof ATTACHMENT_MIME_TYPES)[number];
+
 export interface CommentCreateInput {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -35,6 +51,7 @@ export interface CommentPayload extends CommentCreateInput {
 }
 
 export interface CommentRecord {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -48,6 +65,8 @@ export interface CommentRecord {
 export type CommentResponse = Prettify<Serialized<Omit<CommentRecord, "clientId">> & {
     permissions?: CommentPermissions | undefined;
 }>;
+
+export type CountUpload = (window: UploadWindowCount) => Promise<boolean>;
 
 export interface DiagnosticsSnapshot {
     console: ConsoleDiagnosticEntry[];
@@ -74,6 +93,7 @@ export interface DiscordWebhookPayload {
 
 export interface FeedbackCreateInput {
     annotations: AnnotationCreateInput[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -111,6 +131,7 @@ export interface FeedbackPermissions {
 
 export interface FeedbackRecord {
     annotations: AnnotationRecord[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -176,13 +197,55 @@ export interface GetQueryInput {
     urlPattern?: string | undefined;
 }
 
-export const SITEPING_PROTOCOL_VERSION = 1;
+export interface MediaAttachment {
+    kind: AttachmentKind;
+    mimeType: AttachmentMimeType;
+    name: string;
+    size: number;
+    url: string;
+}
+
+export interface MediaStorage {
+    createUpload?(context: {
+        clientId: string;
+        mimeType: AttachmentMimeType;
+        projectName: string;
+        size: number;
+    }): Promise<DirectUpload>;
+    delete?(url: string): Promise<void>;
+    inspect?(url: string): Promise<null | {
+        head: Uint8Array;
+        size: number;
+    }>;
+    listFiles?(): AsyncIterable<{
+        storedAt: Date;
+        url: string;
+    }>;
+    owns(url: string, clientId: string): Promise<boolean> | boolean;
+    upload(bytes: Uint8Array<ArrayBuffer>, context: {
+        clientId: string;
+        mimeType: AttachmentMimeType;
+        projectName: string;
+    }): Promise<{
+        url: string;
+    }>;
+}
+
+export const SITEPING_PROTOCOL_VERSION = 2;
 
 export interface ScreenshotRegion {
     hPct: number;
     wPct: number;
     xPct: number;
     yPct: number;
+}
+
+export interface SharedUploadLimitOptions {
+    maxBytes?: number | undefined;
+    maxUploads?: number | undefined;
+    now?: (() => number) | undefined;
+    onError?: ((error: unknown) => void) | undefined;
+    windowMs?: number | undefined;
 }
 
 export interface SitepingAccessControl<Principal extends SitepingPrincipal> {
@@ -200,7 +263,7 @@ export interface SitepingAccessHandlerOptions<Principal extends SitepingPrincipa
     requireAuthForDestructive?: never;
 }
 
-export type SitepingAction = "create" | "createComment" | "delete" | "deleteAll" | "deleteComment" | "list" | "update";
+export type SitepingAction = "create" | "createComment" | "delete" | "deleteAll" | "deleteComment" | "list" | "update" | "uploadMedia";
 
 export interface SitepingApiKeyHandlerOptions extends SitepingHandlerBaseOptions<null> {
     access?: never;
@@ -219,11 +282,12 @@ export interface SitepingAuthorizationContext<Principal> extends SitepingRequest
 }
 
 export interface SitepingCapabilities {
+    attachments?: AttachmentCapabilities | null | undefined;
     comments: boolean;
     deleteComments?: boolean | undefined;
 }
 
-export type SitepingConfigErrorCode = "CONFIG_API_KEY_REQUIRED" | "CONFIG_MAX_BODY_BYTES_INVALID" | "CONFIG_OWNERSHIP_CHECK_MISSING" | "CONFIG_STORE_MISSING" | "CONFIG_WEBHOOK_TIMEOUT_INVALID";
+export type SitepingConfigErrorCode = "CONFIG_API_KEY_REQUIRED" | "CONFIG_MAX_BODY_BYTES_INVALID" | "CONFIG_MEDIA_INVALID" | "CONFIG_OWNERSHIP_CHECK_MISSING" | "CONFIG_STORE_MISSING" | "CONFIG_WEBHOOK_TIMEOUT_INVALID";
 
 export interface SitepingCreatedComment extends CommentRecord {
     projectName: string;
@@ -244,6 +308,7 @@ export interface SitepingHandler {
     OPTIONS: (request: Request) => Response;
     PATCH: (request: Request) => Promise<Response>;
     POST: (request: Request) => Promise<Response>;
+    sweepMedia(options?: SweepMediaOptions): Promise<SweepMediaResult>;
 }
 
 export interface SitepingHandlerBaseOptions<Principal> {
@@ -254,6 +319,7 @@ export interface SitepingHandlerBaseOptions<Principal> {
     hooks?: SitepingLifecycleHooks<Principal>;
     logger?: SitepingLogger | undefined;
     maxBodyBytes?: number | undefined;
+    media?: SitepingMediaOptions | undefined;
     presentFeedback?(feedback: FeedbackRecord, context: SitepingRequestContext<Principal>): FeedbackRecord;
     store: SitepingStore;
     waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
@@ -277,6 +343,21 @@ export interface SitepingLogger {
     warn?(message: string, context: Record<string, unknown>): Promise<void> | void;
 }
 
+export interface SitepingMediaOptions {
+    maxImageBytes?: number | undefined;
+    maxVideoBytes?: number | undefined;
+    mimeTypes?: ReadonlyArray<AttachmentMimeType> | undefined;
+    recording?: boolean | undefined;
+    storage: MediaStorage;
+    sweep?: SitepingMediaSweepOptions | false | undefined;
+    uploadLimit?: UploadLimitOptions | false | undefined;
+}
+
+export interface SitepingMediaSweepOptions {
+    everyMs?: number | undefined;
+    olderThanMs?: number | undefined;
+}
+
 export type SitepingPrincipal = number | object | string;
 
 export interface SitepingProjectContext {
@@ -292,6 +373,8 @@ export interface SitepingRequestContext<Principal> {
 export interface SitepingStore {
     addComment?(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent?(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
+    attachmentUrls?(scope: AttachmentScope): Promise<string[]>;
+    canKeepAttachments?(): Promise<boolean>;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
     createFeedbackIfAbsent?(data: FeedbackCreateInput): Promise<FeedbackCreateOutcome>;
     deleteAllFeedbacks(projectName: string): Promise<void>;
@@ -306,6 +389,39 @@ export interface SitepingStore {
 export interface SlackWebhookPayload {
     blocks: ReadonlyArray<SlackContextBlock | SlackHeaderBlock | SlackSectionBlock>;
     text: string;
+}
+
+export interface SweepMediaOptions {
+    dryRun?: boolean | undefined;
+    olderThanMs?: number | undefined;
+}
+
+export interface SweepMediaResult {
+    failed: string[];
+    removed: string[];
+    scanned: number;
+    skipped?: "not-migrated" | undefined;
+}
+
+export interface UploadLimitOptions {
+    key?: ((request: Request, projectName: string) => Promise<string> | string) | undefined;
+    limiter?: UploadLimiter | undefined;
+    maxBytes?: number | undefined;
+    maxUploads?: number | undefined;
+    windowMs?: number | undefined;
+}
+
+export interface UploadLimiter {
+    take(key: string, bytes: number): Promise<null | number> | null | number;
+}
+
+export interface UploadWindowCount {
+    bytes: number;
+    expiresAt: Date;
+    id: string;
+    maxBytes: number;
+    maxUploads: number;
+    startsAt: Date;
 }
 
 export interface ValidationIssue {
@@ -344,6 +460,12 @@ export interface WebhookPayloadMap {
 
 export type WebhookType = "discord" | "generic" | "slack";
 
+export function createMemoryUploadLimiter({ maxUploads, maxBytes, windowMs, now, }?: Pick<UploadLimitOptions, "maxBytes" | "maxUploads" | "windowMs"> & {
+    now?: (() => number) | undefined;
+}): UploadLimiter;
+
+export function createSharedUploadLimiter(count: CountUpload, { maxUploads, maxBytes, windowMs, onError, now, }?: SharedUploadLimitOptions): SharedUploadLimiter;
+
 export function createSitepingHandler<Principal extends SitepingPrincipal>(options: SitepingAccessHandlerOptions<Principal>): SitepingHandler;
 
 export function createSitepingHandler(options: SitepingApiKeyHandlerOptions): SitepingHandler;
@@ -360,6 +482,21 @@ export function isSitepingConfigError(error: unknown): error is SitepingConfigEr
 Referenced, not exported:
 
 ```ts
+const ATTACHMENT_KINDS: readonly [
+    "image",
+    "video"
+];
+
+const ATTACHMENT_MIME_TYPES: readonly [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime"
+];
+
 interface AnnotationCreateInput {
     anchorKey?: null | string | undefined;
     cssSelector: string;
@@ -407,6 +544,20 @@ interface AnnotationRecord {
     yPct: number;
 }
 
+type AttachmentScope = {
+    commentId: string;
+    feedbackId: string;
+    kind: "comment";
+} | {
+    id: string;
+    kind: "feedback";
+} | {
+    kind: "all";
+} | {
+    kind: "project";
+    projectName: string;
+};
+
 const CLOSED_FEEDBACK_STATUSES: readonly [
     "resolved",
     "wont_fix"
@@ -439,6 +590,16 @@ interface ConsoleDiagnosticEntry {
 }
 
 type ConsoleDiagnosticLevel = (typeof CONSOLE_DIAGNOSTIC_LEVELS)[number];
+
+interface DirectUpload {
+    upload: {
+        expiresAt: string;
+        headers: Record<string, string>;
+        method: "PUT";
+        url: string;
+    };
+    url: string;
+}
 
 const FEEDBACK_STATUSES: readonly [
     "open",
@@ -516,6 +677,10 @@ type Prettify<T> = {
 type Serialized<T> = {
     [K in keyof T]: T[K] extends Date ? string : T[K] extends Date | null ? null | string : T[K] extends (infer U)[] ? Serialized<U>[] : T[K];
 };
+
+interface SharedUploadLimiter {
+    take(key: string, bytes: number): Promise<null | number>;
+}
 
 class SitepingConfigError extends Error {
     constructor(code: SitepingConfigErrorCode, message: string);

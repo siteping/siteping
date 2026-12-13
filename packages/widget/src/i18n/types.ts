@@ -172,6 +172,45 @@ export interface Translations {
   /** Badge on a reply from the project team. */
   "comments.team": string;
 
+  // Attachments — images and videos on a feedback or a reply
+  /** Accessible name of a message's attachments, and of the composer's tray. */
+  "attachments.label": string;
+  /** A file named with its place among a message's files, so two files of one name get two names (a pasted screenshot is always image.png). */
+  "attachments.numbered": string;
+  /** Accessible name and tooltip of the Attach button. */
+  "attachments.addAria": string;
+  /** Remove one picked file — `{name}` is its file name. */
+  "attachments.remove": string;
+  /** A picked file still uploading. */
+  "attachments.uploading": string;
+  /** A picked file whose upload failed; a click on it retries. */
+  "attachments.failed": string;
+  /** Announced when a file's upload fails. */
+  "attachments.uploadFailed": string;
+  /** A picked file of a type the server does not take. */
+  "attachments.unsupported": string;
+  /** A picked file over the server's limit — `{size}` like `10 MB`. */
+  "attachments.tooLarge": string;
+  /** Files past the most one message carries. */
+  "attachments.tooMany": string;
+  /** Accessible name of an image attachment's link (opens it full size). */
+  "attachments.open": string;
+  /** Announced once a picked file is uploaded. */
+  "attachments.added": string;
+  /** Announced when a picked file is removed. */
+  "attachments.removed": string;
+  /** Accessible name of an image attachment: a click enlarges it in place. */
+  "attachments.enlarge": string;
+  /** In place of a video the browser cannot play (a codec it lacks, a file gone). */
+  "attachments.unplayable": string;
+  "attachments.download": string;
+  "attachments.downloadShort": string;
+  "attachments.recordAria": string;
+  "attachments.recordStop": string;
+  "attachments.recording": string;
+  "attachments.recordFailed": string;
+  "attachments.recordLimit": string;
+
   // Keyboard shortcuts overlay
   "shortcuts.title": string;
   "shortcuts.navigate": string;

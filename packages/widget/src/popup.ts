@@ -1,4 +1,5 @@
-import type { FeedbackType } from "@siteping/core";
+import type { FeedbackType, MediaAttachment } from "@siteping/core";
+import type { AttachmentSource, AttachmentTray } from "./attachment-tray.js";
 import { EASE_OUT, POPUP_HIDE_TRANSITION_MS, Z_INDEX_MAX } from "./constants.js";
 import { el, focusRing, isMacPlatform, parseSvg, pressable, setText } from "./dom-utils.js";
 import { addSurfaceKeydownListener, isolateFromHost, setSurfaceInert } from "./host-isolation.js";
@@ -38,6 +39,8 @@ const MATERIAL_BLUR = "blur(30px) saturate(180%)";
 interface PopupResult {
   type: FeedbackType;
   message: string;
+  /** Files the visitor attached, already uploaded — empty without any. */
+  attachments: MediaAttachment[];
 }
 
 interface TypeOption {
@@ -95,6 +98,14 @@ export class Popup {
   /** Rendered as a bottom sheet — decided per `show()` from the viewport. */
   private sheet = false;
   private stopKeyboardTracking: (() => void) | null = null;
+  private btnRow: HTMLElement;
+  /** Where attachments upload, once the server advertised them — see `setAttachmentSource`. */
+  private attachmentSource: AttachmentSource | null = null;
+  /** The Attach button and the picked files, mounted once its module loaded. */
+  private tray: AttachmentTray | null = null;
+  private unbindTrayDrop: (() => void) | null = null;
+  /** The `clientId` of the feedback this session sends — its files are uploaded for it. */
+  private sessionClientId = "";
 
   /**
    * True from `show()` until its promise settles — through typing, the
@@ -241,6 +252,7 @@ export class Popup {
 
     // Button row
     const btnRow = el("div", { style: "display:flex;justify-content:flex-end;gap:8px;margin-top:12px;" });
+    this.btnRow = btnRow;
 
     // System buttons: a grey filled Cancel, a filled accent Send, both pills.
     this.cancelBtn = document.createElement("button");
@@ -314,6 +326,52 @@ export class Popup {
    */
   refreshLabels(): void {
     this.applyLabels();
+    this.tray?.refreshLabels();
+  }
+
+  /**
+   * Offer attachments in the form — or stop offering them (`null`). The
+   * tray's code loads on demand: hosts whose server takes no files never
+   * download it.
+   */
+  setAttachmentSource(source: AttachmentSource | null): void {
+    if (source === this.attachmentSource) return;
+    this.attachmentSource = source;
+    this.unmountTray();
+    if (!source) return;
+    import("./attachment-tray.js")
+      .then(({ createAttachmentTray }) => {
+        // Superseded meanwhile, or torn down.
+        if (this.attachmentSource !== source || !this.root.isConnected) return;
+        this.mountTray(
+          createAttachmentTray({ source, t: this.t, colors: this.colors, clientId: () => this.sessionClientId }),
+        );
+      })
+      .catch(() => {
+        // A chunk that fails to load leaves the form as it was: text only.
+      });
+  }
+
+  private mountTray(tray: AttachmentTray): void {
+    this.tray = tray;
+    this.root.insertBefore(tray.element, this.btnRow);
+    this.btnRow.insertBefore(tray.button, this.btnRow.firstChild);
+    if (tray.recordButton) tray.button.after(tray.recordButton);
+    this.unbindTrayDrop = tray.bindDropTarget(this.root);
+    tray.onChange(() => this.updateSubmitState());
+    tray.setDisabled(this.submittingState);
+    this.updateSubmitState();
+  }
+
+  private unmountTray(): void {
+    this.unbindTrayDrop?.();
+    this.unbindTrayDrop = null;
+    if (!this.tray) return;
+    this.tray.clear();
+    this.tray.element.remove();
+    this.tray.button.remove();
+    this.tray.recordButton?.remove();
+    this.tray = null;
   }
 
   /**
@@ -356,6 +414,9 @@ export class Popup {
    * disabled. On success the popup closes; on rejection it restores so the
    * user can retry without re-entering the form.
    *
+   * `clientId` is the feedback's, minted once per session: the files the
+   * visitor attaches are uploaded for it, and only it may carry them.
+   *
    * `insets` reserves viewport bands the popup must not cover (the
    * annotation toolbar), so its actions never land behind them.
    */
@@ -363,14 +424,17 @@ export class Popup {
     rectBounds: DOMRect,
     onSubmit?: PopupSubmitHandler,
     insets: ViewportInsets = NO_VIEWPORT_INSETS,
+    clientId = "",
   ): Promise<PopupResult | null> {
     return new Promise((resolve) => {
       this.cancelPendingTransition();
+      this.sessionClientId = clientId;
       this.resolve = resolve;
       this.onSubmit = onSubmit ?? null;
       this.selectedType = null;
       this.textarea.value = "";
       this.submittingState = false;
+      this.tray?.clear();
       // Decided first: the controls' fills differ on the sheet.
       const touch = isCoarsePointer();
       this.sheet = isCompactViewport();
@@ -597,7 +661,8 @@ export class Popup {
   // a feedback sent without a category is filed as "other" (#305).
   private updateSubmitState(): void {
     if (this.submittingState) return;
-    const enabled = this.textarea.value.trim().length > 0;
+    // Send waits for the uploads still running.
+    const enabled = this.textarea.value.trim().length > 0 && !this.tray?.busy();
     this.submitBtn.disabled = !enabled;
     this.submitBtn.style.opacity = enabled ? "1" : "0.35";
     this.submitBtn.style.pointerEvents = enabled ? "auto" : "none";
@@ -605,9 +670,13 @@ export class Popup {
 
   private submit(): void {
     if (this.submittingState) return;
-    if (!this.textarea.value.trim()) return;
+    if (!this.textarea.value.trim() || this.tray?.busy()) return;
 
-    const result: PopupResult = { type: this.selectedType ?? "other", message: this.textarea.value.trim() };
+    const result: PopupResult = {
+      type: this.selectedType ?? "other",
+      message: this.textarea.value.trim(),
+      attachments: this.tray?.attachments() ?? [],
+    };
 
     if (!this.onSubmit) {
       // Legacy fire-and-forget path: resolve immediately and hide.
@@ -655,6 +724,7 @@ export class Popup {
    */
   private enterSubmittingState(): void {
     this.submittingState = true;
+    this.tray?.setDisabled(true);
 
     // Submit: the spinner over the label. The label turns transparent rather
     // than `display: none`: it keeps the button's width, and it stays in the
@@ -687,6 +757,7 @@ export class Popup {
 
   private exitSubmittingState(): void {
     this.submittingState = false;
+    this.tray?.setDisabled(false);
 
     // Submit — tear down the spinner: cancel the WAAPI animation explicitly
     // (it has `iterations: Infinity`, so it never ends on its own) before
@@ -804,6 +875,8 @@ export class Popup {
     this.removeKeydownTrap = null;
     this.stopKeyboardTracking?.();
     this.stopKeyboardTracking = null;
+    this.attachmentSource = null;
+    this.unmountTray();
     this.root.remove();
   }
 }

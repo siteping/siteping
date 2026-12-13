@@ -25,6 +25,7 @@ export class LocalStorageStore implements SitepingStore {
     constructor(options?: LocalStorageStoreOptions);
     addComment(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
+    attachmentUrls(scope: AttachmentScope): Promise<string[]>;
     private backUp;
     clear(): void;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
@@ -51,6 +52,8 @@ export interface LocalStorageStoreOptions {
 export interface SitepingStore {
     addComment?(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent?(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
+    attachmentUrls?(scope: AttachmentScope): Promise<string[]>;
+    canKeepAttachments?(): Promise<boolean>;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
     createFeedbackIfAbsent?(data: FeedbackCreateInput): Promise<FeedbackCreateOutcome>;
     deleteAllFeedbacks(projectName: string): Promise<void>;
@@ -101,6 +104,21 @@ export function isStoreValueTooLong(error: unknown): error is CodedError<"STORE_
 Referenced, not exported:
 
 ```ts
+const ATTACHMENT_KINDS: readonly [
+    "image",
+    "video"
+];
+
+const ATTACHMENT_MIME_TYPES: readonly [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime"
+];
+
 interface AnnotationCreateInput {
     anchorKey?: null | string | undefined;
     cssSelector: string;
@@ -148,6 +166,24 @@ interface AnnotationRecord {
     yPct: number;
 }
 
+type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+type AttachmentMimeType = (typeof ATTACHMENT_MIME_TYPES)[number];
+
+type AttachmentScope = {
+    commentId: string;
+    feedbackId: string;
+    kind: "comment";
+} | {
+    id: string;
+    kind: "feedback";
+} | {
+    kind: "all";
+} | {
+    kind: "project";
+    projectName: string;
+};
+
 const CLOSED_FEEDBACK_STATUSES: readonly [
     "resolved",
     "wont_fix"
@@ -174,6 +210,7 @@ type CodedError<C extends string = string> = {
 type CommentAuthorRole = (typeof COMMENT_AUTHOR_ROLES)[number];
 
 interface CommentCreateInput {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -187,6 +224,7 @@ interface CommentCreateOutcome {
 }
 
 interface CommentRecord {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -226,6 +264,7 @@ const FEEDBACK_TYPES: readonly [
 
 interface FeedbackCreateInput {
     annotations: AnnotationCreateInput[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -266,6 +305,7 @@ interface FeedbackQuery {
 
 interface FeedbackRecord {
     annotations: AnnotationRecord[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -298,6 +338,14 @@ type FeedbackUpdateInput = {
     resolvedAt: null;
     status: OpenFeedbackStatus;
 };
+
+interface MediaAttachment {
+    kind: AttachmentKind;
+    mimeType: AttachmentMimeType;
+    name: string;
+    size: number;
+    url: string;
+}
 
 interface NetworkDiagnosticEntry {
     durationMs: number;

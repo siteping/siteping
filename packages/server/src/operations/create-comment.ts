@@ -6,6 +6,7 @@ import {
   type SitepingStore,
 } from "@siteping/core";
 import { ERROR_MESSAGES } from "../constants.js";
+import { checkAttachments, type ResolvedMedia } from "../media.js";
 import type { Notify } from "../notify.js";
 import type { SitepingCreatedComment, SitepingHandlerBaseOptions, SitepingLifecycleHooks } from "../options.js";
 import type { Pipeline, Scope } from "../pipeline.js";
@@ -15,6 +16,7 @@ interface CreateCommentDependencies<Principal> {
   store: SitepingStore;
   pipeline: Pipeline<Principal>;
   notify: Notify<Principal>;
+  media: ResolvedMedia | null;
   beforeComment: SitepingHandlerBaseOptions<Principal>["beforeComment"];
   onCommentCreated: SitepingLifecycleHooks<Principal>["onCommentCreated"];
 }
@@ -24,17 +26,25 @@ export function createCommentOperation<Principal>({
   store,
   pipeline,
   notify,
+  media,
   beforeComment,
   onCommentCreated,
 }: CreateCommentDependencies<Principal>) {
   return async (scope: Scope<Principal>, body: unknown): Promise<Response> => {
     const payload = pipeline.validate(scope, commentCreateSchema, body);
     if (!payload.ok) return payload.response;
+    // Only files this handler stored: a reply cannot point viewers elsewhere.
+    const attachments = await checkAttachments(media, payload.value.attachments, payload.value.clientId, store);
+    if (!attachments.ok) return pipeline.error(scope, attachments.status, attachments.error);
+    // Only when there are some: a store written before attachments (1.0) may
+    // spread its input into a driver that knows no such column.
+    const { attachments: _sent, ...reply } = payload.value;
+    const validated = attachments.value.length > 0 ? { ...reply, attachments: attachments.value } : reply;
 
     try {
       const { projectName, feedbackId, authorRole, ...comment } = beforeComment
-        ? await beforeComment(payload.value, scope.context)
-        : payload.value;
+        ? await beforeComment(validated, scope.context)
+        : validated;
       const refusal = await pipeline.authorize(scope, { action: "createComment", projectName, feedbackId });
       if (refusal) return refusal;
       // 501, not 404: the thread may well exist — this store keeps no comments.

@@ -34,6 +34,23 @@ describe("createSitepingHandler — @siteping/server options", () => {
     });
   });
 
+  it("answers Prisma's missing-column error with the sync hint — a synced client deployed before the migration", async () => {
+    const prisma = fakePrisma();
+    const missingColumn = Object.assign(new Error("The column `SitepingComment.attachments` does not exist"), {
+      code: "P2022",
+    });
+    vi.spyOn(prisma.sitepingFeedback, "findMany").mockRejectedValue(missingColumn);
+    const handler = createSitepingHandler({ prisma, logger: silentLogger() });
+
+    const response = await handler.GET(new Request(LIST));
+
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error:
+        "A SitePing column is missing. Run 'npx @siteping/cli sync', then 'npx prisma db push' (or apply your migrations).",
+    });
+  });
+
   it("lets a describeError hint win over the Prisma one", async () => {
     const handler = createSitepingHandler({
       prisma: prismaWithoutTable(),
@@ -77,6 +94,25 @@ describe("createSitepingHandler — @siteping/server options", () => {
     expect(logger.error).toHaveBeenCalledWith(
       "[siteping] Failed to fetch feedbacks",
       expect.objectContaining({ method: "GET" }),
+    );
+  });
+});
+
+describe("createSitepingHandler — a missing column through a driver adapter", () => {
+  it("gives the sync hint for Prisma 7's raw database error too (no P2022 there)", async () => {
+    const prisma = fakePrisma();
+    const driverError = Object.assign(new Error("Database error. Code: `1`."), {
+      code: "P2039",
+      meta: {
+        driverAdapterError: {
+          cause: { originalCode: "1", originalMessage: "SQLITE_ERROR: no such column: main.SitepingFeedback.x" },
+        },
+      },
+    });
+    vi.spyOn(prisma.sitepingFeedback, "findMany").mockRejectedValue(driverError);
+    const handler = createSitepingHandler({ prisma, logger: silentLogger() });
+    expect(((await (await handler.GET(new Request(LIST))).json()) as { error: string }).error).toContain(
+      "A SitePing column is missing",
     );
   });
 });

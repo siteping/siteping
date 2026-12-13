@@ -21,11 +21,13 @@ Runtime exports (ESM and CJS):
 - `StorePersistenceError: function`
 - `StoreValueTooLongError: function`
 - `applyFeedbackFilters: function`
+- `attachmentUrlsIn: function`
 - `buildAnnotationRecord: function`
 - `buildCommentRecord: function`
 - `buildFeedbackRecord: function`
 - `clampPagination: function`
 - `createCollectionStore: function`
+- `createSchemaProbe: function`
 - `flattenAnnotation: function`
 - `isClosedStatus: function`
 - `isStoreDuplicate: function`
@@ -113,6 +115,20 @@ export interface AnnotationRecord {
 
 export type AnnotationResponse = Prettify<Serialized<AnnotationRecord>>;
 
+export type AttachmentScope = {
+    commentId: string;
+    feedbackId: string;
+    kind: "comment";
+} | {
+    id: string;
+    kind: "feedback";
+} | {
+    kind: "all";
+} | {
+    kind: "project";
+    projectName: string;
+};
+
 export const CLOSED_FEEDBACK_STATUSES: readonly [
     "resolved",
     "wont_fix"
@@ -144,6 +160,7 @@ export interface CollectionStoreBackend {
 export type CommentAuthorRole = (typeof COMMENT_AUTHOR_ROLES)[number];
 
 export interface CommentCreateInput {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -157,6 +174,7 @@ export interface CommentCreateOutcome {
 }
 
 export interface CommentRecord {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -202,6 +220,7 @@ export const FEEDBACK_TYPES: readonly [
 
 export interface FeedbackCreateInput {
     annotations: AnnotationCreateInput[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -234,6 +253,7 @@ export interface FeedbackPage {
 
 export interface FeedbackPayload {
     annotations: AnnotationPayload[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -270,6 +290,7 @@ export interface FeedbackQuery {
 
 export interface FeedbackRecord {
     annotations: AnnotationRecord[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -325,6 +346,14 @@ export const MAX_COMMENTS_PER_FEEDBACK = 100;
 
 export const MAX_PAGE_LIMIT = 100;
 
+export interface MediaAttachment {
+    kind: AttachmentKind;
+    mimeType: AttachmentMimeType;
+    name: string;
+    size: number;
+    url: string;
+}
+
 export interface NetworkDiagnosticEntry {
     durationMs: number;
     method: string;
@@ -353,6 +382,10 @@ export interface RectData {
     yPct: number;
 }
 
+export interface SchemaProbe {
+    ready(): Promise<boolean>;
+}
+
 export interface ScreenshotRegion {
     hPct: number;
     wPct: number;
@@ -375,6 +408,7 @@ export type Serialized<T> = {
 };
 
 export interface SitepingCapabilities {
+    attachments?: AttachmentCapabilities | null | undefined;
     comments: boolean;
     deleteComments?: boolean | undefined;
 }
@@ -382,6 +416,8 @@ export interface SitepingCapabilities {
 export interface SitepingStore {
     addComment?(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent?(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
+    attachmentUrls?(scope: AttachmentScope): Promise<string[]>;
+    canKeepAttachments?(): Promise<boolean>;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
     createFeedbackIfAbsent?(data: FeedbackCreateInput): Promise<FeedbackCreateOutcome>;
     deleteAllFeedbacks(projectName: string): Promise<void>;
@@ -420,6 +456,8 @@ export class StoreValueTooLongError extends Error {
 
 export function applyFeedbackFilters(items: readonly FeedbackRecord[], query: FeedbackQuery): FilterResult;
 
+export function attachmentUrlsIn(value: unknown): string[];
+
 export function buildAnnotationRecord(input: AnnotationCreateInput, ctx: {
     feedbackId: string;
     id: string;
@@ -442,9 +480,16 @@ export function clampPagination(query: Pick<FeedbackQuery, "limit" | "page">): P
 
 export function createCollectionStore(backend: CollectionStoreBackend & {
     comments: true;
-}): CollectionStore & Required<Pick<SitepingStore, "addComment" | "addCommentIfAbsent" | "createFeedbackIfAbsent" | "deleteComment">>;
+}): CollectionStore & Required<Pick<SitepingStore, "addComment" | "addCommentIfAbsent" | "attachmentUrls" | "createFeedbackIfAbsent" | "deleteComment">>;
 
-export function createCollectionStore(backend: CollectionStoreBackend): CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent">>;
+export function createCollectionStore(backend: CollectionStoreBackend): CollectionStore & Required<Pick<SitepingStore, "attachmentUrls" | "createFeedbackIfAbsent">>;
+
+export function createSchemaProbe({ probe, onMissing, recheckMs, now, }: {
+    now?: (() => number) | undefined;
+    onMissing?: (() => void) | undefined;
+    probe: () => Promise<boolean>;
+    recheckMs?: number | undefined;
+}): SchemaProbe;
 
 export function flattenAnnotation(ann: AnnotationPayload): AnnotationCreateInput;
 
@@ -472,6 +517,34 @@ export function toStorableValue<Value>(value: Value): Value;
 Referenced, not exported:
 
 ```ts
+const ATTACHMENT_KINDS: readonly [
+    "image",
+    "video"
+];
+
+const ATTACHMENT_MIME_TYPES: readonly [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime"
+];
+
+interface AttachmentCapabilities {
+    directUpload?: boolean;
+    maxImageBytes: number;
+    maxPerMessage: number;
+    maxVideoBytes: number;
+    mimeTypes: AttachmentMimeType[];
+    recording?: boolean;
+}
+
+type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+type AttachmentMimeType = (typeof ATTACHMENT_MIME_TYPES)[number];
+
 type CodedError<C extends string = string> = {
     code: C;
 };

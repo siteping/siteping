@@ -1,5 +1,6 @@
 import {
   type AnnotationPayload,
+  type AttachmentMimeType,
   type CommentCreateInput,
   type CommentResponse,
   errorFromResponse,
@@ -9,6 +10,7 @@ import {
   type FeedbackResponseList,
   feedbackQueryToSearchParams,
   hasOwn,
+  type MediaAttachment,
   mergeRequestHeaders,
   networkErrorFromException,
   type Prettify,
@@ -35,6 +37,28 @@ export interface WidgetClient {
   deleteAllFeedbacks(projectName: string): Promise<void>;
   /** Post a reply on a feedback's thread — idempotent on `input.clientId`, so a resend never duplicates it. */
   addComment(feedbackId: string, input: CommentCreateInput): Promise<CommentResponse>;
+  /**
+   * Upload one image or video to the endpoint's media route, for a feedback
+   * or a reply to carry. HTTP mode only: a store keeps no files.
+   */
+  uploadAttachment?(file: Blob & { name: string }, options: UploadAttachmentOptions): Promise<MediaAttachment>;
+}
+
+/** Options of `WidgetClient.uploadAttachment`. */
+export interface UploadAttachmentOptions {
+  /** The file's attachment type — sent as its `Content-Type`. */
+  mimeType: AttachmentMimeType;
+  /** The `clientId` of the message that will carry the file. */
+  clientId: string;
+  /** Upload progress, 0 to 1. */
+  onProgress?: ((fraction: number) => void) | undefined;
+  /** Aborts the upload (the visitor removed the file). */
+  signal?: AbortSignal | undefined;
+  /**
+   * Send the file straight to the storage — when the server advertises
+   * `capabilities.attachments.directUpload` — rather than through its media route.
+   */
+  direct?: boolean | undefined;
 }
 
 /**
@@ -592,6 +616,53 @@ export class ApiClient implements WidgetClient {
       label,
       parseJsonAs<CommentResponse>,
       { boundBody: true },
+    );
+  }
+
+  /**
+   * `POST` the file itself, its type as `Content-Type`, the project and the
+   * file name in the query — or, with `direct`, send it straight to the
+   * storage the server signs it for — see `upload.ts`, loaded with the first
+   * upload so pages whose visitors attach nothing never download it.
+   */
+  async uploadAttachment(file: Blob & { name: string }, options: UploadAttachmentOptions): Promise<MediaAttachment> {
+    const label = "Failed to upload attachment";
+    const name = file.name.slice(0, 200) || "attachment";
+    if (options.direct) {
+      const jsonHeaders = await this.headers(true, label);
+      const { uploadDirect } = await import("./upload.js");
+      const post = (body: Record<string, unknown>): Promise<Response> =>
+        fetch(this.endpoint, {
+          method: "POST",
+          headers: jsonHeaders,
+          body: JSON.stringify(body),
+          ...(options.signal ? { signal: options.signal } : {}),
+        }).catch((error: unknown) => {
+          throw networkErrorFromException(error, label);
+        });
+      return uploadDirect(
+        post,
+        { projectName: this.projectName, clientId: options.clientId, name },
+        file,
+        options,
+        label,
+      );
+    }
+    const headers = await this.headers(false, label);
+    const { uploadFile } = await import("./upload.js");
+    return uploadFile(
+      withSearchParams(
+        this.endpoint,
+        new URLSearchParams({
+          projectName: this.projectName,
+          clientId: options.clientId,
+          name,
+        }),
+      ),
+      headers,
+      file,
+      options,
+      label,
     );
   }
 

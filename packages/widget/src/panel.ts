@@ -1,4 +1,5 @@
 import {
+  type AttachmentCapabilities,
   CLOSED_FEEDBACK_STATUSES,
   type CommentResponse,
   FEEDBACK_STATUSES,
@@ -8,12 +9,14 @@ import {
   type FeedbackType,
   isClosedStatus,
   MAX_PAGE_LIMIT,
+  type MediaAttachment,
   type PageScope,
   type SitepingConfig,
   type SitepingIdentity,
   type SitepingPanelAction,
 } from "@siteping/core";
 import type { GetFeedbacksOptions, WidgetClient } from "./api-client.js";
+import type { AttachmentSource } from "./attachment-tray.js";
 import { SegmentedControl } from "./components/segmented-control.js";
 import { PAGE_SIZE } from "./constants.js";
 import {
@@ -57,6 +60,7 @@ import { createPageGroupHeader, groupFeedbacksByPage, PanelSortControls, sortFee
 import { PanelStats } from "./panel-stats.js";
 import { buildThread, type ThreadDraft } from "./panel-thread.js";
 import { focusCardByIndex, getFocusedCardIndex, KeyboardShortcuts } from "./shortcuts.js";
+import { ATTACHMENTS_CSS } from "./styles/attachments.js";
 import { getStatusBgColor, getStatusColor, getTypeBgColor, getTypeColor, type ThemeColors } from "./styles/theme.js";
 import { isCoarsePointer, isCompactViewport, prefersReducedMotion } from "./viewport.js";
 
@@ -88,6 +92,28 @@ function rubberBand(overshoot: number, dimension: number, constant = 0.55): numb
  */
 function projectThrow(velocity: number, deceleration = 0.998): number {
   return (velocity * deceleration) / (1 - deceleration);
+}
+
+/** Shadow roots that already hold the panel's own styles — a panel may be built again (a theme flip). */
+const styledRoots = new WeakSet<ShadowRoot>();
+
+/**
+ * Add the styles only the panel needs (attachments) to the widget's shadow
+ * root, beside the first-load stylesheet — once per root. They use CSS
+ * variables only, so a theme flip repaints them with the rest.
+ */
+function addPanelStyles(root: ShadowRoot): void {
+  if (styledRoots.has(root)) return;
+  styledRoots.add(root);
+  if ("adoptedStyleSheets" in ShadowRoot.prototype) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(ATTACHMENTS_CSS);
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    return;
+  }
+  const style = document.createElement("style");
+  style.textContent = ATTACHMENTS_CSS;
+  root.appendChild(style);
 }
 
 /**
@@ -133,6 +159,8 @@ export class Panel {
   private pendingMutations = new Set<string>();
   /** Whether the backend takes replies — advertised by the last list response. */
   private canComment = false;
+  /** Where replies' files upload — set from the list's `capabilities.attachments`. */
+  private attachmentSource: AttachmentSource | null = null;
   /** Each feedback's composer state, by id — see `ThreadDraft`. */
   private readonly threadDrafts = new Map<string, ThreadDraft>();
   /**
@@ -193,6 +221,7 @@ export class Panel {
     },
   ) {
     this.shadowRoot = shadowRoot;
+    addPanelStyles(shadowRoot);
     this.readOnly = !!options?.readOnly;
     this.resolveIdentity = options?.resolveIdentity ?? (async () => null);
     this.getScope = options?.getScope ?? (() => ({ url: window.location.pathname, urlPattern: null }));
@@ -373,9 +402,11 @@ export class Panel {
           buildThread(fb, {
             t: this.t,
             locale,
+            colors,
+            attachments: this.attachmentSource,
             canPost: this.canComment && fb.permissions?.canComment !== false,
             draft: this.draftOf(fb.id),
-            post: (body, clientId) => this.postComment(fb, body, clientId),
+            post: (body, clientId, attachments) => this.postComment(fb, body, clientId, attachments),
           }),
       },
       this.t,
@@ -857,6 +888,8 @@ export class Panel {
       this.totalFeedbacks = total;
       // Absent from a server that predates threads — which then has none.
       this.canComment = first.capabilities?.comments === true;
+      // Likewise for attachments, which only an HTTP client can upload.
+      this.updateAttachmentSource(first.capabilities?.attachments ?? null);
       setHidden(this.deleteAllBtn, this.readOnly || first.permissions?.canDeleteAll === false);
       this.stats.update(feedbacks, total);
       this.bulk.reset();
@@ -1703,6 +1736,22 @@ export class Panel {
   }
 
   /**
+   * Follow the server's attachment capability. The source keeps its identity
+   * while the capability does not change: each feedback's reply tray, kept
+   * across renders, uploads through the source it was built with.
+   */
+  private updateAttachmentSource(capabilities: AttachmentCapabilities | null): void {
+    const upload = this.client.uploadAttachment?.bind(this.client);
+    if (!capabilities || !upload || capabilities.mimeTypes.length === 0) {
+      this.attachmentSource = null;
+      return;
+    }
+    const current = this.attachmentSource?.capabilities;
+    if (current && JSON.stringify(current) === JSON.stringify(capabilities)) return;
+    this.attachmentSource = { capabilities, upload };
+  }
+
+  /**
    * Post a reply as the visitor and add it to the cached feedback, so the
    * thread still holds it when the visitor comes back to this feedback.
    * Resolves `null` when they dismissed the identity prompt — nothing was
@@ -1712,6 +1761,7 @@ export class Panel {
     feedback: FeedbackResponse,
     body: string,
     clientId: string,
+    attachments: MediaAttachment[] = [],
   ): Promise<CommentResponse | null> {
     const identity = await this.resolveIdentity();
     if (!identity) return null;
@@ -1722,6 +1772,8 @@ export class Panel {
         authorName: identity.name,
         authorEmail: identity.email,
         authorRole: "client",
+        // Only when there are some: a server that predates them needs none.
+        ...(attachments.length > 0 ? { attachments } : {}),
       });
       // The list may have been reloaded meanwhile: the reply goes on the record
       // it holds now, as well as on the one the thread was drawn from.

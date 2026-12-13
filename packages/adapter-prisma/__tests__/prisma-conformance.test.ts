@@ -31,15 +31,22 @@ import { PrismaLibSql } from "@prisma/adapter-libsql";
 import type { FeedbackRecord } from "@siteping/core";
 import { StoreValueTooLongError } from "@siteping/core";
 import { testSitepingStore } from "@siteping/core/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { syncPrismaModels } from "../../cli/src/generators/prisma.js";
-import { type PrismaModelDelegate, PrismaStore, type SitepingPrismaClient } from "../src/index.js";
+import {
+  createPrismaUploadLimiter,
+  type PrismaModelDelegate,
+  PrismaStore,
+  type SitepingPrismaClient,
+  type SitepingPrismaUploadWindowClient,
+} from "../src/index.js";
 
 /** The generated client, as far as this test drives it. */
 type TestClient = SitepingPrismaClient & {
   sitepingComment: PrismaModelDelegate;
   sitepingAnnotation: PrismaModelDelegate;
   $disconnect(): Promise<void>;
+  $executeRawUnsafe(query: string): Promise<number>;
 };
 
 const packageDir = fileURLToPath(new URL("..", import.meta.url));
@@ -143,6 +150,35 @@ describe(`PrismaStore on ${provider}, Prisma ${prismaMajor}`, () => {
     },
     { caseInsensitiveSearch: searchIgnoresCase },
   );
+
+  it("lists every attachment for the sweep across more than one page of rows", async () => {
+    await prisma.sitepingComment.deleteMany({ where: {} });
+    await prisma.sitepingFeedback.deleteMany({ where: {} });
+    const rows = Array.from({ length: 1001 }, (_, index) => ({
+      projectName: "sweep",
+      type: "bug",
+      message: "m",
+      url: "https://example.com/",
+      viewport: "1x1",
+      userAgent: "ua",
+      authorName: "a",
+      authorEmail: "a@example.com",
+      clientId: `sweep-${index}`,
+      attachments: [
+        { url: `https://media.example.com/${index}.png`, mimeType: "image/png", kind: "image", name: "a", size: 1 },
+      ],
+    }));
+    await (prisma.sitepingFeedback as unknown as { createMany(args: unknown): Promise<unknown> }).createMany({
+      data: rows,
+    });
+    const urls = await new PrismaStore(prisma).attachmentUrls?.({ kind: "all" });
+    expect(new Set(urls).size).toBe(1001);
+  });
+
+  it("sees the attachments columns a synced schema has, from the generated client alone", () => {
+    // Without this, the suite's attachment cases would skip themselves silently.
+    expect(typeof new PrismaStore(prisma).attachmentUrls).toBe("function");
+  });
 
   it("reads annotations in submission order, even once a row has moved on disk", async () => {
     await prisma.sitepingAnnotation.deleteMany({ where: {} });
@@ -254,5 +290,130 @@ describe(`PrismaStore on ${provider}, Prisma ${prismaMajor}`, () => {
       projectName: string;
     }[];
     expect(rows.map((row) => row.projectName).sort()).toEqual(["ACME ", "Acmé"]);
+  });
+});
+
+// A deploy ahead of `npx prisma db push`: the client generated from the synced
+// schema knows the `attachments` columns, the database does not hold them yet.
+describe.runIf(provider === "sqlite")(
+  `PrismaStore on a database without the attachments columns, Prisma ${prismaMajor}`,
+  () => {
+    const feedbackInput = (clientId: string) => ({
+      projectName: "migrating",
+      type: "bug" as const,
+      message: `m ${clientId}`,
+      status: "open" as const,
+      url: "https://example.com/",
+      viewport: "1x1",
+      userAgent: "ua",
+      authorName: "a",
+      authorEmail: "a@example.com",
+      clientId,
+      annotations: [],
+    });
+    const file = {
+      url: "https://media.example.com/f.png",
+      mimeType: "image/png" as const,
+      kind: "image" as const,
+      name: "f.png",
+      size: 1,
+    };
+
+    it("keeps working without attachments, refuses them, and turns them on once migrated — no restart", async () => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await prisma.sitepingComment.deleteMany({ where: {} });
+      await prisma.sitepingAnnotation.deleteMany({ where: {} });
+      await prisma.sitepingFeedback.deleteMany({ where: {} });
+      await prisma.$executeRawUnsafe("ALTER TABLE SitepingComment DROP COLUMN attachments");
+      await prisma.$executeRawUnsafe("ALTER TABLE SitepingFeedback DROP COLUMN attachments");
+      const warn = vi.fn();
+      try {
+        const store = new PrismaStore(prisma, { caseInsensitiveSearch, logger: { warn } });
+        expect(await store.canKeepAttachments?.()).toBe(false);
+        expect(String(warn.mock.calls[0]?.[0])).toContain("npx prisma db push");
+
+        const created = await store.createFeedback(feedbackInput("before"));
+        await store.addComment?.(created.id, {
+          body: "reply",
+          authorName: "b",
+          authorEmail: "",
+          authorRole: "team",
+          clientId: "reply-before",
+        });
+        const { feedbacks } = await store.getFeedbacks({ projectName: "migrating" });
+        expect(feedbacks.map((f) => [f.message, f.comments?.map((c) => c.body)])).toEqual([["m before", ["reply"]]]);
+        expect((await store.findByClientId("before"))?.id).toBe(created.id);
+        expect((await store.updateFeedback(created.id, { status: "in_progress", resolvedAt: null })).status).toBe(
+          "in_progress",
+        );
+        expect(await store.attachmentUrls?.({ kind: "all" })).toEqual([]);
+        await expect(store.createFeedback({ ...feedbackInput("with-file"), attachments: [file] })).rejects.toThrow(
+          /attachments/,
+        );
+
+        await prisma.$executeRawUnsafe("ALTER TABLE SitepingFeedback ADD COLUMN attachments JSONB");
+        await prisma.$executeRawUnsafe("ALTER TABLE SitepingComment ADD COLUMN attachments JSONB");
+        vi.setSystemTime(Date.now() + 31_000);
+        expect(await store.canKeepAttachments?.()).toBe(true);
+        const attached = await store.createFeedback({ ...feedbackInput("after"), attachments: [file] });
+        expect(attached.attachments).toEqual([file]);
+        expect(await store.attachmentUrls?.({ kind: "feedback", id: attached.id })).toEqual([file.url]);
+        await store.deleteFeedback(created.id);
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  },
+);
+
+// The shared upload budget, on the same database: one conditional update per
+// upload, a create for a window's first, P2002 on a lost race.
+describe(`createPrismaUploadLimiter on ${provider}, Prisma ${prismaMajor}`, () => {
+  const T0 = Date.parse("2026-12-12T14:20:00Z");
+  const HOUR = 60 * 60 * 1000;
+  const client = prisma as unknown as SitepingPrismaUploadWindowClient & {
+    sitepingUploadWindow: { deleteMany(args: unknown): Promise<unknown>; count(args?: unknown): Promise<number> };
+  };
+  const limiter = (options: { maxUploads?: number; maxBytes?: number; now: () => number }) =>
+    createPrismaUploadLimiter(client, { ...options, onError: (error) => expect.unreachable(String(error)) });
+
+  it("holds one budget for two limiters over the table", async () => {
+    await client.sitepingUploadWindow.deleteMany({});
+    const now = () => T0;
+    const [a, b] = [limiter({ maxUploads: 2, now }), limiter({ maxUploads: 2, now })];
+    expect(await a.take("project:p", 1)).toBeNull();
+    expect(await b.take("project:p", 1)).toBeNull();
+    expect(await a.take("project:p", 1)).toBe(40 * 60 * 1000);
+  });
+
+  it("counts exactly the budget under concurrent first uploads", async () => {
+    await client.sitepingUploadWindow.deleteMany({});
+    const now = () => T0;
+    const instances = [limiter({ maxUploads: 5, now }), limiter({ maxUploads: 5, now })];
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, index) => instances[index % 2]?.take("project:burst", 1)),
+    );
+    expect(results.filter((result) => result === null)).toHaveLength(5);
+  });
+
+  it("budgets bytes past 32 bits", async () => {
+    await client.sitepingUploadWindow.deleteMany({});
+    const budget = limiter({ maxBytes: 5 * 1024 * 1024 * 1024, now: () => T0 });
+    expect(await budget.take("project:p", 3 * 1024 * 1024 * 1024)).toBeNull();
+    expect(await budget.take("project:p", 3 * 1024 * 1024 * 1024)).not.toBeNull();
+    expect(await budget.take("project:p", 2 * 1024 * 1024 * 1024)).toBeNull();
+  });
+
+  it("drops the rows of passed windows as a new one opens", async () => {
+    await client.sitepingUploadWindow.deleteMany({});
+    let time = T0;
+    const budget = limiter({ maxUploads: 1, now: () => time });
+    await budget.take("project:a", 1);
+    await budget.take("project:b", 1);
+    expect(await client.sitepingUploadWindow.count()).toBe(2);
+    time = T0 + HOUR;
+    expect(await budget.take("project:a", 1)).toBeNull();
+    expect(await client.sitepingUploadWindow.count()).toBe(1);
   });
 });

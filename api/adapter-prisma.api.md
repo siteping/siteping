@@ -13,6 +13,7 @@ Runtime exports (ESM and CJS):
 - `StorePersistenceError: function`
 - `StoreValueTooLongError: function`
 - `WEBHOOK_EVENTS: object`
+- `createPrismaUploadLimiter: function`
 - `createSitepingHandler: function`
 - `dispatchWebhook: function`
 - `dispatchWebhooks: function`
@@ -28,6 +29,7 @@ Types:
 
 ```ts
 export interface CommentCreateInput {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -49,6 +51,7 @@ export { DiscordWebhookPayload } from "@siteping/server";
 
 export interface FeedbackCreateInput {
     annotations: AnnotationCreateInput[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -71,6 +74,7 @@ export { FeedbackPatchInput } from "@siteping/server";
 
 export interface FeedbackPayload {
     annotations: AnnotationPayload[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -88,6 +92,7 @@ export interface FeedbackPayload {
 
 export interface FeedbackRecord {
     annotations: AnnotationRecord[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -124,6 +129,7 @@ export type HandlerOptions = Omit<SitepingApiKeyHandlerOptions, "store"> & Prism
 export type PrismaAccessHandlerOptions<Principal extends SitepingPrincipal> = Omit<SitepingAccessHandlerOptions<Principal>, "store"> & PrismaHandlerSource;
 
 export interface PrismaHandlerPrismaSource {
+    attachments?: boolean;
     caseInsensitiveSearch?: boolean;
     prisma: SitepingPrismaClient;
     screenshotStorage?: ScreenshotStorage;
@@ -133,6 +139,7 @@ export interface PrismaHandlerPrismaSource {
 export type PrismaHandlerSource = PrismaHandlerPrismaSource | PrismaHandlerStoreSource;
 
 export interface PrismaHandlerStoreSource {
+    attachments?: never;
     caseInsensitiveSearch?: never;
     prisma?: never;
     screenshotStorage?: never;
@@ -153,12 +160,18 @@ export class PrismaStore implements SitepingStore {
     constructor(prisma: SitepingPrismaClient, options?: PrismaStoreOptions);
     readonly addComment?: (feedbackId: string, data: CommentCreateInput) => Promise<CommentRecord>;
     readonly addCommentIfAbsent?: (feedbackId: string, data: CommentCreateInput) => Promise<CommentCreateOutcome>;
+    private assertAttachmentsStorable;
+    private readonly attachmentColumns;
+    readonly attachmentUrls?: (scope: AttachmentScope) => Promise<string[]>;
+    readonly canKeepAttachments?: () => Promise<boolean>;
     private caseInsensitiveSearch;
+    private commentRead;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
     deleteAllFeedbacks(projectName: string): Promise<void>;
     readonly deleteComment?: (feedbackId: string, commentId: string) => Promise<void>;
     deleteFeedback(id: string): Promise<void>;
     private discardScreenshots;
+    private feedbackRead;
     findByClientId(clientId: string): Promise<FeedbackRecord | null>;
     private findComment;
     getFeedbacks(query: FeedbackQuery): Promise<FeedbackPage>;
@@ -167,20 +180,34 @@ export class PrismaStore implements SitepingStore {
     private inlineScreenshot;
     private insertComment;
     private insertFeedback;
+    private listAttachmentUrls;
     private readonly logger;
     private prisma;
+    private probeAttachmentColumns;
+    private readsWithoutAttachments;
     private removeComment;
     private readonly screenshotStorage;
     private storedScreenshotUrls;
     updateFeedback(id: string, data: FeedbackUpdateInput): Promise<FeedbackRecord>;
     private uploadScreenshot;
     verifyProjectOwnership(id: string, projectName: string): Promise<boolean>;
+    private readonly withoutAttachments;
 }
 
 export interface PrismaStoreOptions {
+    attachments?: boolean | undefined;
     caseInsensitiveSearch?: boolean;
     logger?: SitepingWarnLogger | undefined;
     screenshotStorage?: ScreenshotStorage | undefined;
+}
+
+export interface PrismaUploadWindowDelegate {
+    create(args: unknown): Promise<unknown>;
+    deleteMany(args: unknown): Promise<unknown>;
+    findUnique(args: unknown): Promise<unknown>;
+    updateMany(args: unknown): Promise<{
+        count: number;
+    }>;
 }
 
 export interface ScreenshotStorage {
@@ -222,6 +249,10 @@ export interface SitepingPrismaClient {
     sitepingFeedback: PrismaModelDelegate;
 }
 
+export interface SitepingPrismaUploadWindowClient {
+    sitepingUploadWindow?: PrismaUploadWindowDelegate | undefined;
+}
+
 export { SitepingProjectContext } from "@siteping/server";
 
 export { SitepingRequestContext } from "@siteping/server";
@@ -229,6 +260,8 @@ export { SitepingRequestContext } from "@siteping/server";
 export interface SitepingStore {
     addComment?(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent?(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
+    attachmentUrls?(scope: AttachmentScope): Promise<string[]>;
+    canKeepAttachments?(): Promise<boolean>;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
     createFeedbackIfAbsent?(data: FeedbackCreateInput): Promise<FeedbackCreateOutcome>;
     deleteAllFeedbacks(projectName: string): Promise<void>;
@@ -281,6 +314,8 @@ export { WebhookPayloadMap } from "@siteping/server";
 
 export { WebhookType } from "@siteping/server";
 
+export function createPrismaUploadLimiter(prisma: SitepingPrismaUploadWindowClient, options?: SharedUploadLimitOptions): SharedUploadLimiter;
+
 export function createSitepingHandler<Principal extends SitepingPrincipal>(options: PrismaAccessHandlerOptions<Principal>): SitepingHandler;
 
 export function createSitepingHandler(options: HandlerOptions): SitepingHandler;
@@ -309,6 +344,21 @@ export function isStoreValueTooLong(error: unknown): error is CodedError<"STORE_
 Referenced, not exported:
 
 ```ts
+const ATTACHMENT_KINDS: readonly [
+    "image",
+    "video"
+];
+
+const ATTACHMENT_MIME_TYPES: readonly [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime"
+];
+
 interface AnchorData {
     anchorKey?: null | string | undefined;
     cssSelector: string;
@@ -379,6 +429,24 @@ interface AnnotationRecord {
     yPct: number;
 }
 
+type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+type AttachmentMimeType = (typeof ATTACHMENT_MIME_TYPES)[number];
+
+type AttachmentScope = {
+    commentId: string;
+    feedbackId: string;
+    kind: "comment";
+} | {
+    id: string;
+    kind: "feedback";
+} | {
+    kind: "all";
+} | {
+    kind: "project";
+    projectName: string;
+};
+
 const CLOSED_FEEDBACK_STATUSES: readonly [
     "resolved",
     "wont_fix"
@@ -405,6 +473,7 @@ type CodedError<C extends string = string> = {
 type CommentAuthorRole = (typeof COMMENT_AUTHOR_ROLES)[number];
 
 interface CommentRecord {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -476,6 +545,14 @@ type FeedbackUpdateInput = {
     status: OpenFeedbackStatus;
 };
 
+interface MediaAttachment {
+    kind: AttachmentKind;
+    mimeType: AttachmentMimeType;
+    name: string;
+    size: number;
+    url: string;
+}
+
 interface NetworkDiagnosticEntry {
     durationMs: number;
     method: string;
@@ -503,6 +580,18 @@ interface ScreenshotRegion {
     wPct: number;
     xPct: number;
     yPct: number;
+}
+
+interface SharedUploadLimitOptions {
+    maxBytes?: number | undefined;
+    maxUploads?: number | undefined;
+    now?: (() => number) | undefined;
+    onError?: ((error: unknown) => void) | undefined;
+    windowMs?: number | undefined;
+}
+
+interface SharedUploadLimiter {
+    take(key: string, bytes: number): Promise<null | number>;
 }
 
 interface SitepingLogger {

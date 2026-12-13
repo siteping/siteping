@@ -1,0 +1,237 @@
+---
+title: Pièces jointes
+description: Images et vidéos sur un feedback et sur chaque réponse de son fil — envoyées dans votre propre stockage, vérifiées par le serveur, affichées dans le widget et le tableau de bord, supprimées avec leur message.
+---
+
+Le message d'un feedback et chaque réponse de son [fil](/fr/docs/comments) peuvent porter des images et des vidéos à côté de leur texte : une capture de la mise en page cassée, l'enregistrement sur téléphone du bug de paiement. Les fichiers vont dans le stockage de votre choix (un bucket compatible S3, le système de fichiers, une table de base de données) ; les messages ne gardent que leurs URL.
+
+Les pièces jointes sont désactivées tant que le serveur n'a pas de stockage de médias. Les clients l'apprennent par la réponse de liste (`capabilities.attachments`) et ne proposent de joindre un fichier qu'à ce moment-là.
+
+## Les activer
+
+Le store doit garder les pièces jointes : `@siteping/adapter-memory`, `@siteping/adapter-localstorage` et `@siteping/adapter-drizzle` le font ; avec Prisma, lancez `npx @siteping/cli sync` pour que le schéma ait les colonnes `attachments`, puis régénérez le client. Sur un store qui n'en garde aucune, `createSitepingHandler` refuse `media` au démarrage (`CONFIG_MEDIA_INVALID`) plutôt que d'accepter des fichiers qu'aucun message ne pourrait porter.
+
+```ts
+// app/api/siteping/route.ts
+import { createSitepingHandler } from "@siteping/adapter-prisma";
+import { createMediaStorage } from "@siteping/screenshot-storage";
+import { createS3ObjectStore } from "@siteping/screenshot-storage/s3";
+
+export const mediaObjects = createS3ObjectStore({
+  /* endpoint, region, bucket, identifiants, publicBaseUrl… */
+  timeoutMs: 300_000, // une vidéo de 100 Mo prend plus que les 5 s par défaut
+});
+
+export const { GET, POST, PATCH, DELETE, OPTIONS } = createSitepingHandler({
+  prisma,
+  apiKey: process.env.SITEPING_API_KEY,
+  media: { storage: createMediaStorage(mediaObjects) },
+});
+```
+
+`PrismaStore` lit les colonnes dans le client généré : voir [Prisma, pièces jointes](/fr/docs/adapters/prisma#pièces-jointes) pour les activer, et pour son option `attachments`.
+
+Un backend sans URL publique propre (système de fichiers, base de données, mémoire) est servi par `createMediaServeHandler`, sur le chemin vers lequel pointe son `publicBaseUrl` :
+
+```ts
+// app/api/siteping/media/[key]/route.ts
+import { createMediaServeHandler } from "@siteping/screenshot-storage";
+import { mediaObjects } from "@/lib/siteping-media"; // l'object store donné à createMediaStorage
+
+export const { GET, HEAD } = createMediaServeHandler(mediaObjects);
+```
+
+Il répond aux plages d'octets (`206 Partial Content`) : Safari ne lit une `<video>` que depuis un serveur qui le fait. Chaque réponse est mise en bac à sable (`Content-Security-Policy`, `nosniff`), et seuls les types de pièces jointes sont servis en ligne.
+
+### Options de `media`
+
+| Option | Par défaut | |
+|---|---|---|
+| `storage` | (obligatoire) | Un `MediaStorage` : `createMediaStorage(objectStore)`, ou le vôtre `{ upload, owns, delete?, createUpload?, inspect? }` |
+| `mimeTypes` | tous les types ci-dessous | Les types acceptés, un sous-ensemble de `ATTACHMENT_MIME_TYPES` |
+| `maxImageBytes` | 10 Mio | Image la plus lourde |
+| `maxVideoBytes` | 100 Mio | Vidéo la plus lourde |
+| `recording` | activé | Si les clients peuvent proposer d'enregistrer l'écran, envoyé comme une vidéo |
+| `uploadLimit` | 500 envois et 2 Gio par projet et par heure | Le [budget d'envoi](#budget-denvoi) ; `false` le désactive |
+| `sweep` | toutes les 6 heures, fichiers de plus de 24 heures | Le [nettoyage des envois orphelins](#les-envois-quaucun-message-ne-porte) ; `false` le désactive |
+
+Types : `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `video/mp4`, `video/webm` et `video/quicktime` (enregistrements d'iPhone et de macOS). Le SVG n'est jamais accepté : ouvert directement, il exécute ses scripts avec l'origine qui le sert. Un message porte au plus 6 pièces jointes (`MAX_ATTACHMENTS_PER_MESSAGE`).
+
+Le serveur garde un envoi en mémoire le temps de le vérifier et de le stocker : une vidéo de 100 Mo coûte 100 Mo de RAM pour cette requête, et vingt à la fois deux gigaoctets, tous dans le [budget](#budget-denvoi) par défaut. Sur un petit serveur, baissez `maxVideoBytes`. Les gros envois rencontrent aussi les limites de votre plateforme : le plafond de corps de requête d'une fonction serverless (4,5 Mo sur Vercel) s'applique aussi à l'envoi. Sur un bucket compatible S3, les [envois directs](#envois-directs) évitent l'un et l'autre.
+
+Sur **Vercel, Netlify ou AWS Lambda** (reconnus à leur variable `VERCEL`, `NETLIFY` ou `AWS_LAMBDA_FUNCTION_NAME`) sans envois directs, les valeurs par défaut suivent plutôt le plafond de la plateforme : `maxImageBytes` et `maxVideoBytes` passent à 4 Mio, `recording` est désactivé, et le handler le signale une fois au démarrage. Ce que vous réglez est gardé tel quel.
+
+## Envois directs
+
+Avec `directUpload`, le navigateur envoie chaque fichier directement au bucket : l'endpoint ne fait que signer l'envoi, puis vérifier ce qui est arrivé. Aucun fichier ne passe par votre serveur : ni sa mémoire ni le plafond de corps d'une fonction serverless ne limitent la taille.
+
+```ts
+media: {
+  storage: createMediaStorage(mediaObjects, { directUpload: true }), // mediaObjects : createS3ObjectStore(…)
+},
+```
+
+1. Le client poste `{ upload: "start", projectName, clientId, name, mimeType, size }`. L'endpoint vérifie le type, la taille au regard de la limite de son genre, la politique d'accès, la migration et le budget d'envoi, puis répond avec une URL de `PUT` signée pour ce type et cette taille exacts (S3 refuse tout autre), valable 10 minutes (`directUpload: { expiresInSeconds }`, de 60 à 3600).
+2. Le navigateur y envoie le fichier en `PUT`, avec la progression.
+3. Le client poste `{ upload: "finish", …, url }`. L'endpoint lit la taille du fichier et ses premiers octets dans le bucket : un fichier vide, au-delà de la limite, ou dont les octets ne sont pas du type déclaré est supprimé et refusé. Sinon, il répond la pièce jointe.
+
+Les listes l'annoncent dans `capabilities.attachments.directUpload` ; le widget et le tableau de bord basculent d'eux-mêmes. Il faut un backend compatible S3 (AWS S3, Cloudflare R2, Backblaze B2, MinIO…) et une règle CORS sur le bucket qui laisse vos sites faire un `PUT` :
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://www.example.com"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["content-type", "cache-control"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+(AWS : bucket → Permissions → CORS. R2 : bucket → Settings → CORS policy, même JSON.) Les identifiants ont besoin de `s3:PutObject`, `s3:GetObject` et `s3:DeleteObject` sur le bucket, comme pour les envois par le serveur, et de `s3:ListBucket` pour le [nettoyage](#les-envois-quaucun-message-ne-porte).
+
+- Une URL signée reste valable jusqu'à son expiration : pendant ces minutes, celui qui la détient (le visiteur qui l'a demandée) peut refaire un `PUT`, du même type et de la même taille, après que `finish` a vérifié le premier. Gardez `expiresInSeconds` court.
+- Le bucket sert lui-même les fichiers, sans les en-têtes qu'ajoute `createMediaServeHandler`. Faites envoyer `X-Content-Type-Options: nosniff` par le bucket ou le CDN devant lui. Chaque objet est stocké avec `Cache-Control: public, max-age=31536000, immutable` (le `cacheControl` du store S3) : un fichier supprimé reste dans les caches partagés jusqu'à ce qu'ils l'expirent.
+
+Le serveur ne tient jamais les octets : il ne peut pas en retirer la position comme il le fait sur la route média. Le widget et le tableau de bord la retirent avant l'envoi (voir plus bas). Un client à vous qui poste vers une URL signée s'en passe.
+
+## Chaque fichier appartient à un message
+
+Chaque envoi nomme le message auquel il est destiné (son `clientId`), et `createMediaStorage` y lie le fichier : la clé contient une empreinte à sens unique de ce `clientId` à côté de 128 bits aléatoires. Un feedback ou une réponse ne peut porter que les fichiers envoyés pour lui ; une URL d'un autre message, d'un autre hôte ou d'un autre espace de noms répond `400`. Chaque fichier stocké a donc exactement un propriétaire, et :
+
+- **Supprimer une réponse supprime ses fichiers ; supprimer un feedback supprime les siens et ceux de son fil ; supprimer un projet les supprime tous.** Le handler les liste avant la suppression (`SitepingStore.attachmentUrls`) et les retire une fois les lignes parties, quelques-uns à la fois. Un fichier impossible à retirer est journalisé, et la suppression réussit quand même. Une réponse publiée entre la liste et la suppression part avec son feedback, et ses fichiers restent jusqu'à ce que le [nettoyage](#les-envois-quaucun-message-ne-porte) les trouve sans référence.
+- **Un renvoi réutilise les fichiers.** Un message est idempotent sur son `clientId`, comme toute écriture : un envoi relancé est stocké une fois, avec les fichiers envoyés pour lui.
+
+## Les envois qu'aucun message ne porte
+
+Un fichier est envoyé dès qu'il est choisi, avant son message : un visiteur qui ferme la page le laisse derrière lui, comme quiconque envoie un fichier sans publier. Le handler les retire de lui-même : après un envoi, quand son dernier nettoyage dans ce processus date de plus de **6 heures**, il en lance un en arrière-plan (via `waitUntil` si vous le passez). Un nettoyage liste chaque pièce jointe que le store référence, puis chaque fichier du stockage de médias, et retire les fichiers qu'aucun message ne référence, plus vieux que **24 heures** — un visiteur peut encore être en train d'écrire. Les fichiers sont comparés par clé, si bien qu'un `publicBaseUrl` modifié ne fait jamais passer un fichier joint pour orphelin. Il faut un stockage qui sache lister et supprimer ses fichiers : `createMediaStorage` sur les backends S3, système de fichiers, base de données ou mémoire. Sur S3, lister demande `s3:ListBucket` sur le bucket : sans lui, chaque nettoyage échoue et le journalise. Le même nettoyage retire les fichiers qu'une suppression a laissés (voir plus haut) et ceux dont le retrait a échoué.
+
+Un message envoyé après le nettoyage de ses fichiers (un brouillon resté ouvert au-delà de `olderThanMs`) est quand même stocké, ses liens morts : réglez `olderThanMs` au-delà du temps qu'un brouillon peut rester ouvert.
+
+```ts
+media: {
+  storage,
+  sweep: { everyMs: 60 * 60 * 1000, olderThanMs: 12 * 60 * 60 * 1000 }, // ou `false`
+},
+```
+
+Sur les plateformes serverless, un processus vit rarement 6 heures, et chaque nouveau nettoie à son premier envoi. Lancez-le plutôt depuis une tâche planifiée, et désactivez le nettoyage automatique avec `sweep: false` :
+
+```ts
+// app/api/cron/siteping-sweep/route.ts — appelée par Vercel Cron ("crons" de vercel.json), GitHub Actions, crontab…
+import { handler } from "@/lib/siteping"; // l'objet renvoyé par createSitepingHandler
+
+export async function GET(request: Request) {
+  if (request.headers.get("Authorization") !== `Bearer ${process.env.CRON_SECRET}`) {
+    return new Response(null, { status: 401 });
+  }
+  return Response.json(await handler.sweepMedia()); // { scanned, removed, failed }
+}
+```
+
+`handler.sweepMedia({ dryRun: true })` liste ce qu'il retirerait. Un nettoyage est sauté (`skipped: "not-migrated"`) tant que la base n'a pas les colonnes `attachments`, où chaque fichier passerait pour orphelin. Sans le handler sous la main, `sweepUnattachedMedia({ objectStore, store })` de `@siteping/screenshot-storage` fait de même sur un object store.
+
+## Budget d'envoi
+
+La route d'envoi est aussi publique que l'envoi de feedback (le widget publie depuis le navigateur des visiteurs), et chaque envoi atterrit dans votre stockage. Elle a donc un budget : par défaut **500 envois et 2 Gio par projet et par heure**. Au-delà, un envoi répond `429` avec un `Retry-After`, et la vignette du visiteur propose de réessayer. Les envois du côté projet (une requête portant l'`apiKey`, ou que votre politique `access` laisse parler au nom de l'équipe) ne sont pas comptés.
+
+```ts
+media: {
+  storage,
+  uploadLimit: {
+    maxUploads: 200,
+    maxBytes: 500 * 1024 * 1024,
+    windowMs: 60 * 60 * 1000,
+    // Un budget par visiteur — d'un en-tête que votre proxy pose et écrase :
+    key: (request) => request.headers.get("CF-Connecting-IP") ?? "unknown",
+  },
+},
+```
+
+- **La clé** est par défaut le projet : tous les visiteurs d'un projet partagent son budget, ce qui borne ce qui atteint votre stockage quel que soit le nombre d'adresses d'un abuseur — au prix de laisser un visiteur dépenser le budget du projet. Une clé par visiteur lit l'adresse que votre proxy place dans un en-tête (`CF-Connecting-IP` derrière Cloudflare, `X-Real-IP` derrière votre nginx). Jamais un en-tête que le client peut poser lui-même (un `X-Forwarded-For` nu, sans proxy qui l'écrase) : chaque requête apporterait un budget neuf.
+- **Les octets** comptés sont ceux qu'annonce l'envoi (`Content-Length`), vérifiés avant la lecture du moindre octet ; un envoi qui n'en annonce pas compte comme le plus gros fichier de son genre.
+- **Les compteurs vivent dans le processus** par défaut (`createMemoryUploadLimiter`). Derrière plusieurs instances (serverless, un cluster), chacune garderait les siens : comptez plutôt dans votre base de données, ci-dessous.
+- `uploadLimit: false` le désactive, pour un limiteur que vous faites déjà tourner devant l'endpoint. Les `POST` de feedbacks et de réponses ne sont pas budgétés : limitez-les devant l'endpoint, comme avant.
+
+### Un budget pour toutes les instances
+
+Les adaptateurs de base de données comptent dans une table que toutes les instances partagent, `siteping_upload_windows` : une ligne par clé et par heure, chaque envoi une mise à jour conditionnelle atomique (une insertion pour le premier de l'heure), les lignes des heures passées supprimées à mesure que de nouvelles s'ouvrent.
+
+```ts
+// Prisma : `npx @siteping/cli sync` ajoute le modèle SitepingUploadWindow ; poussez-le ou migrez-le.
+import { createPrismaUploadLimiter } from "@siteping/adapter-prisma";
+media: { storage, uploadLimit: { limiter: createPrismaUploadLimiter(prisma, { maxUploads: 200 }) } },
+
+// Drizzle, PostgreSQL : exportez la table de votre schéma, générez et appliquez la migration.
+import { createPgUploadLimiter, createSitepingPgUploadWindowsTable } from "@siteping/adapter-drizzle/pg";
+export const sitepingUploadWindows = createSitepingPgUploadWindowsTable();
+media: { storage, uploadLimit: { limiter: createPgUploadLimiter(db, sitepingUploadWindows) } },
+// libSQL / Turso : createLibSQLUploadLimiter et createSitepingSqliteUploadWindowsTable depuis "@siteping/adapter-drizzle/libsql".
+```
+
+Le limiteur prend lui-même les limites (`maxUploads`, `maxBytes`, `windowMs` ; 500 envois et 2 Gio par heure par défaut) ; `key` choisit toujours ce contre quoi un budget compte. Ses fenêtres sont calées sur l'horloge (de 14 h à 15 h), là où le limiteur en mémoire en ouvre une au premier envoi d'une clé. Tant que la table est injoignable (un déploiement en avance sur sa migration, la base en panne), il compte dans le processus et le signale une fois : les envois continuent. Pour un autre stockage partagé (Redis, Upstash), `createSharedUploadLimiter(count)` de `@siteping/server` prend une seule fonction : compter un envoi dans une fenêtre, sauf s'il dépasserait le budget.
+
+## Dans le widget et le tableau de bord
+
+- **Le formulaire de feedback** gagne un bouton **Joindre** dès que le serveur annonce les pièces jointes. Les fichiers partent dès qu'ils sont choisis (une vignette par fichier, avec sa progression) ; Envoyer attend les envois encore en cours. Déposez des fichiers sur le formulaire, ou collez une capture dans le champ de texte. Un feedback a toujours besoin de son texte.
+- **La zone de réponse** de la vue de détail du panneau et du tiroir du tableau de bord fait de même. Une réponse peut n'être que des fichiers.
+- **Enregistrer** (le widget, dans les navigateurs de bureau) enregistre l'écran quand le serveur l'autorise (`media.recording`). Le navigateur demande quoi partager, cet onglet proposé en premier ; le bouton devient un chronomètre qui arrête l'enregistrement, tout comme le bouton Arrêter le partage du navigateur. L'enregistrement rejoint les fichiers comme une vidéo : MP4 là où le navigateur l'enregistre (Chrome, Edge, Safari), WebM dans Firefox, 3 minutes au plus et dans la limite de `maxVideoBytes` (le débit est choisi pour tenir). Aucun son n'est enregistré. Les navigateurs de téléphone ne savent pas partager leur écran : pas de bouton.
+- **Les photos perdent leurs métadonnées dans le navigateur.** Un JPEG, un PNG ou un WebP est redessiné sur un canevas avant d'être envoyé : ses EXIF (la position GPS d'une photo de téléphone, l'appareil, la date) et ses autres métadonnées ne quittent jamais la machine du visiteur, l'orientation demandée est appliquée, et une image de plus de 4096 px sur son plus grand côté est réduite.
+- **Les vidéos perdent leur position dans le navigateur.** Un MP4 ou un film QuickTime garde ses images et sa taille, mais les boîtes qui portent la position d'un téléphone (`©xyz`, `loci` 3GPP, `com.apple.quicktime.location.ISO6709` d'Apple), sa marque, son modèle et son logiciel sont mises à zéro avant l'envoi. Seul l'index du film est lu pour cela, jamais le fichier entier. Les GIF et les WebM ne portent pas de position et partent tels quels.
+- **Leur affichage** : les images en vignettes qui s'agrandissent sur place au clic (Échap en réduit une sans fermer le panneau ni le tiroir ; le nom ouvre l'original dans un nouvel onglet), les vidéos en lecteurs, sous le message qu'elles accompagnent. Seules les URL `https` (ou `http` sur `localhost`) sont chargées.
+- Un fichier d'un type que le serveur ne prend pas, ou au-delà de sa limite, est refusé sur-le-champ avec la raison ; un envoi échoué se relance d'un clic sur sa vignette. Les lecteurs d'écran entendent chaque fichier commencer à partir, arriver et s'en aller. Le bouton Joindre disparaît quand un message porte ses 6 fichiers.
+- En [mode `store`](/fr/docs/adapters/localstorage), il n'y a nulle part où envoyer : pas de bouton Joindre.
+- Sans interface : `useSitepingInbox` renvoie `attachments` (ce qu'une réponse peut porter, ou `null`), `uploadAttachment(file, options)` et `addComment(id, body, clientId?, attachments?)`. Une source personnalisée s'y inscrit avec `uploadAttachment`.
+
+## Webhooks
+
+Les messages Slack et Discord disent ce que porte un feedback ou une réponse (`2 images, 1 video`), jamais les URL des fichiers : un service de chat les récupérerait et les garderait. Une réponse faite seulement de fichiers se lit `(attachments only)`. Les webhooks génériques reçoivent la liste `attachments`.
+
+## Ce que contient une pièce jointe
+
+| Champ | Type | Notes |
+|---|---|---|
+| `url` | `string` | Où le fichier est servi — une URL que le stockage de médias du serveur possède pour ce message |
+| `mimeType` | `string` | Un des types ci-dessus, vérifié sur les premiers octets du fichier |
+| `kind` | `"image" \| "video"` | Découle de `mimeType` (fixé par le serveur) |
+| `name` | `string` | Le nom du fichier, de 1 à 200 caractères, pour l'affichage |
+| `size` | `number` | Octets |
+
+Les feedbacks et les commentaires portent `attachments`, une liste dans l'ordre où les fichiers ont été joints : `[]` quand il n'y en a pas. Les stores la gardent dans une colonne JSON `attachments` sur les deux tables — lancez `npx @siteping/cli sync` (Prisma), ou migrez (Drizzle : `jsonb NOT NULL DEFAULT '[]'` sur PostgreSQL, `text NOT NULL DEFAULT '[]'` sur SQLite ; voir [Drizzle, pièces jointes](/fr/docs/adapters/drizzle#pièces-jointes)). Une base déployée sans les colonnes continue de fonctionner sans pièces jointes : le store journalise une fois la migration à lancer, les listes n'annoncent pas de `capabilities.attachments` (pas de bouton Joindre), les envois et les messages portant des pièces jointes répondent `503`, et les pièces jointes s'activent d'elles-mêmes dès que les colonnes existent (vérifié toutes les 30 secondes, sans redémarrage).
+
+## API HTTP
+
+L'envoi est un `POST` sur le même endpoint dont le corps est le fichier lui-même, son type le `Content-Type`, avec le projet, le `clientId` du message auquel il est destiné et le nom du fichier dans la requête :
+
+```http
+POST /api/siteping?projectName=my-project&clientId=6f1c…&name=checkout.mp4
+Content-Type: video/mp4
+
+<les octets du fichier>
+```
+
+Le serveur retire la position de prise de vue de ce qu'il stocke, quel que soit l'expéditeur, comme le widget le fait dans le navigateur (sur place : la taille ne change pas). Il répond `201` avec la pièce jointe, que le message portant ce `clientId` envoie ensuite dans ses `attachments` :
+
+```json
+{ "url": "https://media.example.com/siteping-media-3f9c….mp4", "mimeType": "video/mp4", "kind": "video", "name": "checkout.mp4", "size": 7340032 }
+```
+
+| Statut | Quand |
+|---|---|
+| `400` | Pas de `projectName` ni de `clientId`, ou un fichier vide |
+| `413` | Au-delà de la limite de son genre — refusé sur son `Content-Length` avant la lecture du moindre octet |
+| `429` | Au-delà du [budget d'envoi](#budget-denvoi), avec `Retry-After` |
+| `415` | Un type que le serveur ne prend pas, ou des octets qui ne sont pas ce que dit le type (une page HTML étiquetée `video/mp4`) |
+| `501` | Pas de stockage de médias |
+| `503` | La base n'a pas encore les colonnes `attachments` (un déploiement en avance sur sa migration) ; réessayez une fois la migration faite |
+
+La politique d'accès est consultée avec `action: "uploadMedia"` et le projet. Sous la politique `apiKey`, l'envoi est un `POST`, public comme l'envoi de feedback.
+
+Un feedback ou un commentaire dont les `attachments` nomment un fichier qui n'a pas été envoyé pour son `clientId` est refusé avec `400`. Une réponse avec des pièces jointes peut avoir un `body` vide.
+
+Les serveurs qui prennent des pièces jointes parlent le [protocole](/fr/docs/versioning) 2.
+
+## Limites
+
+- Les fichiers ne sont pas transcodés. Une vidéo que le navigateur ne sait pas décoder (le HEVC d'un iPhone dans Firefox, par exemple) affiche son lien de téléchargement au lieu d'un lecteur.
+- Les brouillons restés ouverts plus longtemps que le `olderThanMs` du nettoyage y perdent leurs fichiers.
