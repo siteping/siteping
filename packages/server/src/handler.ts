@@ -2,13 +2,17 @@ import { hasOwn, SitepingConfigError, type SitepingLogger } from "@siteping/core
 import { type AccessGate, createAccessGate, createApiKeyGate } from "./access.js";
 import { DEFAULT_MAX_BODY_BYTES } from "./constants.js";
 import { preflightResponse } from "./cors.js";
+import { resolveMedia } from "./media.js";
+import { createMediaSweeper } from "./media-sweep.js";
 import { createNotifier } from "./notify.js";
 import { createCommentOperation } from "./operations/create-comment.js";
 import { createFeedbackOperation } from "./operations/create-feedback.js";
 import { deleteCommentOperation } from "./operations/delete-comment.js";
 import { deleteFeedbackOperation } from "./operations/delete-feedback.js";
+import { directUploadOperation } from "./operations/direct-upload.js";
 import { listFeedbacksOperation } from "./operations/list-feedbacks.js";
 import { updateFeedbackOperation } from "./operations/update-feedback.js";
+import { uploadMediaOperation } from "./operations/upload-media.js";
 import type {
   SitepingAccessHandlerOptions,
   SitepingApiKeyHandlerOptions,
@@ -56,15 +60,30 @@ function routeByBody<Principal>(
   commentKey: "feedbackId" | "commentId",
   comment: BodyOperation<Principal>,
   feedback: BodyOperation<Principal>,
+  upload?: BodyOperation<Principal>,
 ): (request: Request) => Promise<Response> {
   return async (request) => {
     const entry = await pipeline.enter(request, method);
     if (!entry.ok) return entry.response;
     const body = await pipeline.readJson(entry.value);
     if (!body.ok) return body.response;
+    // A step of a direct upload names it: `{ upload: "start" | "finish", … }`.
+    // Only those two values: a feedback a host extended with its own `upload`
+    // field stays a feedback.
+    if (upload && isDirectUploadStep(body.value)) return upload(entry.value, body.value);
     return (hasOwn(body.value, commentKey) ? comment : feedback)(entry.value, body.value);
   };
 }
+
+/** Whether a JSON body is a step of a direct upload. */
+function isDirectUploadStep(body: unknown): boolean {
+  if (!hasOwn(body, "upload")) return false;
+  const step = (body as { upload?: unknown }).upload;
+  return step === "start" || step === "finish";
+}
+
+/** A body that is a file rather than JSON: the media route's. */
+const FILE_CONTENT_TYPE = /^\s*(image|video)\//i;
 
 /**
  * Create the SitePing HTTP API over any `SitepingStore`, using only the Fetch
@@ -121,6 +140,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>(
     logger: customLogger,
     describeError,
     maxBodyBytes = DEFAULT_MAX_BODY_BYTES,
+    media: mediaOptions,
   } = options as SitepingHandlerBaseOptions<Principal>;
   if (!store) {
     throw new SitepingConfigError("CONFIG_STORE_MISSING", "[siteping] createSitepingHandler requires a `store`.");
@@ -141,6 +161,8 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>(
         "Without it, a caller authorized for one project could PATCH or DELETE another project's feedback by id.",
     );
   }
+
+  const media = resolveMedia(mediaOptions, store);
 
   // The `apiKey` policy never resolves a principal: its scopes carry `null`.
   const gate = options.access
@@ -169,43 +191,59 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>(
     );
   }
   const notify = createNotifier(webhookList, waitUntil, pipeline);
+  const sweeper = createMediaSweeper({ media, store, logger, waitUntil });
+  const directUpload = directUploadOperation({ store, media, sweeper, pipeline });
+  const postJson = routeByBody(
+    pipeline,
+    "POST",
+    "feedbackId",
+    createCommentOperation({
+      store,
+      pipeline,
+      notify,
+      media,
+      beforeComment,
+      onCommentCreated: hooks.onCommentCreated?.bind(hooks),
+    }),
+    createFeedbackOperation({
+      store,
+      pipeline,
+      notify,
+      media,
+      beforeCreate,
+      // Bound so hooks written as class methods keep their `this`.
+      onCreated: hooks.onCreated?.bind(hooks),
+    }),
+    directUpload,
+  );
+  const uploadMedia = uploadMediaOperation({ store, media, sweeper, pipeline });
 
   return {
     OPTIONS: (request: Request): Response => preflightResponse(request, allowedOrigins),
-    POST: routeByBody(
-      pipeline,
-      "POST",
-      "feedbackId",
-      createCommentOperation({
-        store,
-        pipeline,
-        notify,
-        beforeComment,
-        onCommentCreated: hooks.onCommentCreated?.bind(hooks),
-      }),
-      createFeedbackOperation({
-        store,
-        pipeline,
-        notify,
-        beforeCreate,
-        // Bound so hooks written as class methods keep their `this`.
-        onCreated: hooks.onCreated?.bind(hooks),
-      }),
-    ),
-    GET: listFeedbacksOperation({ store, pipeline }),
+    // An image or a video body is an upload; anything else is JSON — a step
+    // of a direct upload when it names `upload`, a comment when it names a
+    // `feedbackId`, else a feedback.
+    POST: async (request: Request): Promise<Response> => {
+      if (!FILE_CONTENT_TYPE.test(request.headers.get("Content-Type") ?? "")) return postJson(request);
+      const entry = await pipeline.enter(request, "POST");
+      return entry.ok ? uploadMedia(entry.value) : entry.response;
+    },
+    GET: listFeedbacksOperation({ store, pipeline, media }),
     PATCH: updateFeedbackOperation({ store, pipeline, notify, onUpdated: hooks.onUpdated?.bind(hooks) }),
     DELETE: routeByBody(
       pipeline,
       "DELETE",
       "commentId",
-      deleteCommentOperation({ store, pipeline }),
+      deleteCommentOperation({ store, pipeline, media }),
       deleteFeedbackOperation({
         store,
         pipeline,
         notify,
+        media,
         onDeleting: hooks.onDeleting?.bind(hooks),
         onDeleted: hooks.onDeleted?.bind(hooks),
       }),
     ),
+    sweepMedia: (options) => sweeper.run(options),
   };
 }

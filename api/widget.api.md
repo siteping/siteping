@@ -63,6 +63,7 @@ export interface DiagnosticsSnapshot {
 
 export interface FeedbackPayload {
     annotations: AnnotationPayload[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -200,6 +201,8 @@ export type SitepingSkipReason = "mobile" | "production" | "ssr";
 export interface SitepingStore {
     addComment?(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent?(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
+    attachmentUrls?(scope: AttachmentScope): Promise<string[]>;
+    canKeepAttachments?(): Promise<boolean>;
     createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord>;
     createFeedbackIfAbsent?(data: FeedbackCreateInput): Promise<FeedbackCreateOutcome>;
     deleteAllFeedbacks(projectName: string): Promise<void>;
@@ -229,6 +232,13 @@ export interface Translations {
     "annotator.instantInstruction": string;
     "annotator.instruction": string;
     "annotator.touchInstruction": string;
+    "attachments.download": string;
+    "attachments.downloadShort": string;
+    "attachments.recordAria": string;
+    "attachments.recordFailed": string;
+    "attachments.recordLimit": string;
+    "attachments.recordStop": string;
+    "attachments.recording": string;
     "badge.count": string;
     "bulk.aria": string;
     "bulk.delete": string;
@@ -358,10 +368,25 @@ export interface Translations {
     "bulk.selectFeedback": string;
     "feedback.queued": string;
     "panel.notOnPage": string;
+    "attachments.numbered": string;
+    "attachments.unsupported": string;
+    "attachments.tooLarge": string;
+    "attachments.uploading": string;
+    "attachments.failed": string;
     "comments.full": string;
+    "attachments.addAria": string;
+    "attachments.label": string;
+    "attachments.open": string;
+    "attachments.enlarge": string;
     "comments.title": string;
+    "attachments.added": string;
+    "attachments.uploadFailed": string;
+    "attachments.removed": string;
     "comments.team": string;
     "detail.closedAt": string;
+    "attachments.tooMany": string;
+    "attachments.unplayable": string;
+    "attachments.remove": string;
 }
 
 export function initSiteping(config: SitepingConfig): SitepingInstance;
@@ -376,6 +401,21 @@ export const registerLocale: (code: string, translations: Partial<Translations>)
 Referenced, not exported:
 
 ```ts
+const ATTACHMENT_KINDS: readonly [
+    "image",
+    "video"
+];
+
+const ATTACHMENT_MIME_TYPES: readonly [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime"
+];
+
 interface AnnotationCreateInput {
     anchorKey?: null | string | undefined;
     cssSelector: string;
@@ -423,6 +463,24 @@ interface AnnotationRecord {
     yPct: number;
 }
 
+type AttachmentKind = (typeof ATTACHMENT_KINDS)[number];
+
+type AttachmentMimeType = (typeof ATTACHMENT_MIME_TYPES)[number];
+
+type AttachmentScope = {
+    commentId: string;
+    feedbackId: string;
+    kind: "comment";
+} | {
+    id: string;
+    kind: "feedback";
+} | {
+    kind: "all";
+} | {
+    kind: "project";
+    projectName: string;
+};
+
 const BUILTIN_LOCALES: readonly [
     "en",
     "fr",
@@ -457,6 +515,7 @@ type ClosedFeedbackStatus = (typeof CLOSED_FEEDBACK_STATUSES)[number];
 type CommentAuthorRole = (typeof COMMENT_AUTHOR_ROLES)[number];
 
 interface CommentCreateInput {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -470,6 +529,7 @@ interface CommentCreateOutcome {
 }
 
 interface CommentRecord {
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     authorRole: CommentAuthorRole;
@@ -508,6 +568,7 @@ const FEEDBACK_TYPES: readonly [
 
 interface FeedbackCreateInput {
     annotations: AnnotationCreateInput[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -548,6 +609,7 @@ interface FeedbackQuery {
 
 interface FeedbackRecord {
     annotations: AnnotationRecord[];
+    attachments?: MediaAttachment[] | undefined;
     authorEmail: string;
     authorName: string;
     clientId: string;
@@ -576,6 +638,14 @@ type FeedbackUpdateInput = {
     resolvedAt: null;
     status: OpenFeedbackStatus;
 };
+
+interface MediaAttachment {
+    kind: AttachmentKind;
+    mimeType: AttachmentMimeType;
+    name: string;
+    size: number;
+    url: string;
+}
 
 interface NetworkDiagnosticEntry {
     durationMs: number;

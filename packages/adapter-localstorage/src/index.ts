@@ -1,5 +1,6 @@
 import {
   type AnnotationRecord,
+  type AttachmentScope,
   type CommentCreateInput,
   type CommentCreateOutcome,
   type CommentRecord,
@@ -207,6 +208,11 @@ export class LocalStorageStore implements SitepingStore {
     return this.engine.deleteComment(feedbackId, commentId);
   }
 
+  /** The attachment URLs of a feedback (its own and its thread's), a reply, a project or every record. */
+  attachmentUrls(scope: AttachmentScope): Promise<string[]> {
+    return this.engine.attachmentUrls(scope);
+  }
+
   /**
    * Remove all data from localStorage for this store key (a `<key>.corrupt`
    * backup is kept). Throws `StorePersistenceError` when storage is
@@ -341,7 +347,7 @@ function reviveAnnotation(raw: StoredAnnotation): AnnotationRecord {
 }
 
 function reviveComment(raw: StoredComment): CommentRecord {
-  return { ...raw, createdAt: new Date(raw.createdAt) };
+  return { ...raw, createdAt: new Date(raw.createdAt), attachments: raw.attachments ?? [] };
 }
 
 function reviveFeedback(raw: StoredFeedback): FeedbackRecord {
@@ -359,5 +365,7 @@ function reviveFeedback(raw: StoredFeedback): FeedbackRecord {
     screenshotUrl: raw.screenshotUrl ?? null,
     screenshotRegion: raw.screenshotRegion ?? null,
     diagnostics: raw.diagnostics ?? null,
+    // Absent from every blob written before attachments.
+    attachments: raw.attachments ?? [],
   };
 }

@@ -25,17 +25,21 @@ import {
   type Serialized,
   SITEPING_PROTOCOL_VERSION,
 } from "@siteping/core";
+import { ATTACHMENT_MIME_TYPES, MAX_ATTACHMENTS_PER_MESSAGE } from "@siteping/core/attachments";
 import * as zod from "zod";
 import { MAX_VALIDATION_ISSUES, PROTOCOL_HEADER } from "../src/constants.js";
 import type { WireFeedbackList } from "../src/operations/list-feedbacks.js";
 import type { WireComment, WireFeedback } from "../src/pipeline.js";
 import {
+  attachmentSchema,
   commentCreateSchema,
   commentDeleteSchema,
+  directUploadSchema,
   feedbackCreateSchema,
   feedbackDeleteSchema,
   feedbackPatchSchema,
   getQuerySchema,
+  mediaUploadQuerySchema,
   screenshotRegionSchema,
 } from "../src/validation.js";
 
@@ -77,6 +81,9 @@ const annotationResponse = z.object({
 
 const commentPermissions = z.object({ canDelete: z.boolean() });
 
+// Absent from records a store wrote before attachments: read as none.
+const attachments = z.array(attachmentSchema).optional();
+
 const commentResponse = z.object({
   id: z.string(),
   feedbackId: z.string(),
@@ -85,6 +92,7 @@ const commentResponse = z.object({
   authorEmail: z.string(),
   authorRole: z.enum(COMMENT_AUTHOR_ROLES),
   createdAt: dateTime,
+  attachments,
   permissions: commentPermissions,
 });
 
@@ -128,10 +136,35 @@ const feedbackResponse = z.object({
   screenshotUrl: z.string().nullable(),
   screenshotRegion: screenshotRegionSchema.nullable(),
   diagnostics: diagnosticsResponse.nullable(),
+  attachments,
   permissions: feedbackPermissions,
 });
 
-const capabilities = z.object({ comments: z.boolean(), deleteComments: z.boolean() });
+const attachmentCapabilities = z.object({
+  mimeTypes: z.array(z.enum(ATTACHMENT_MIME_TYPES)),
+  maxImageBytes: z.number().int().positive(),
+  maxVideoBytes: z.number().int().positive(),
+  maxPerMessage: z.number().int().positive(),
+  directUpload: z.boolean().optional(),
+  recording: z.boolean().optional(),
+});
+
+// What a direct upload's `start` answers: the request to send the file with.
+const directUploadResponse = z.object({
+  url: z.url(),
+  upload: z.object({
+    method: z.literal("PUT"),
+    url: z.url(),
+    headers: z.record(z.string(), z.string()),
+    expiresAt: z.iso.datetime(),
+  }),
+});
+
+const capabilities = z.object({
+  comments: z.boolean(),
+  deleteComments: z.boolean(),
+  attachments: attachmentCapabilities.nullable(),
+});
 
 const listPermissions = z.object({ canDeleteAll: z.boolean() });
 
@@ -173,6 +206,8 @@ void _listLock;
 export const responseSchemas = {
   feedback: feedbackResponse,
   comment: commentResponse,
+  attachment: attachmentSchema,
+  directUpload: directUploadResponse,
   feedbackList: feedbackListResponse,
   error: errorResponse,
   validationError: validationErrorResponse,
@@ -205,6 +240,7 @@ function override(ctx: { zodSchema: zod.z.core.$ZodTypes; jsonSchema: JsonSchema
 function componentSchemas(): Record<string, JsonSchema> {
   const registry = z.registry<{ id: string }>();
   const [deleteOne, deleteAll] = feedbackDeleteSchema.options;
+  const [uploadStart, uploadFinish] = directUploadSchema.options;
   const components: Record<string, zod.z.core.$ZodType> = {
     FeedbackCreate: feedbackCreateSchema,
     CommentCreate: commentCreateSchema,
@@ -212,10 +248,15 @@ function componentSchemas(): Record<string, JsonSchema> {
     FeedbackDelete: deleteOne,
     FeedbackDeleteAll: deleteAll,
     CommentDelete: commentDeleteSchema,
+    DirectUploadStart: uploadStart,
+    DirectUploadFinish: uploadFinish,
+    DirectUpload: directUploadResponse,
     Feedback: feedbackResponse,
     Annotation: annotationResponse,
     Comment: commentResponse,
     CommentPermissions: commentPermissions,
+    Attachment: attachmentSchema,
+    AttachmentCapabilities: attachmentCapabilities,
     ScreenshotRegion: screenshotRegionSchema,
     Diagnostics: diagnosticsResponse,
     FeedbackPermissions: feedbackPermissions,
@@ -254,6 +295,28 @@ function queryParameters(): Array<Record<string, unknown>> {
       description: "Statuses to include, comma-separated; takes precedence over `status`.",
     }),
   }));
+}
+
+/** The media route's query parameters, from the schema it validates them with. */
+function uploadParameters(): Array<Record<string, unknown>> {
+  const { properties = {}, required = [] } = z.toJSONSchema(mediaUploadQuerySchema, { io: "input" });
+  return Object.entries(properties).map(([name, schema]) => ({
+    name,
+    in: "query",
+    required: required.includes(name),
+    schema,
+    description:
+      name === "projectName"
+        ? "Media route only: the project the file is attached in."
+        : "Media route only: the file's name, for display.",
+  }));
+}
+
+/** A raw file body, one entry per accepted type. */
+function fileBodies(): Record<string, { schema: Record<string, unknown> }> {
+  return Object.fromEntries(
+    ATTACHMENT_MIME_TYPES.map((type) => [type, { schema: { type: "string", contentMediaType: type } }]),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -329,31 +392,62 @@ export function generateOpenApiDocument(): Record<string, unknown> {
         },
         post: {
           operationId: "createFeedbackOrComment",
-          summary: "Create a feedback, or a comment on one",
+          summary: "Create a feedback, or a comment on one, or upload an attachment",
           description:
             "Routed by the body: one carrying `feedbackId` posts a comment to that feedback's thread, any other " +
-            "creates a feedback. Both are idempotent on `clientId`: a replay answers `201` with the stored record.",
+            "JSON body creates a feedback. Both are idempotent on `clientId`: a replay answers `201` with the stored " +
+            "record. A body that is an image or a video (its `Content-Type` one of the attachment types) is an " +
+            "upload, with `projectName` and `name` in the query: the file's first bytes must match its type and " +
+            "its size the server's limit (`capabilities.attachments`); it answers `201` with the attachment to send " +
+            `in a feedback's or a comment's \`attachments\` (at most ${MAX_ATTACHMENTS_PER_MESSAGE} per message). ` +
+            "When `capabilities.attachments.directUpload` is true, a file may go straight to the storage instead: a " +
+            'JSON body `{ upload: "start", projectName, clientId, name, mimeType, size }` answers `201` with the ' +
+            'signed request to send it with (`DirectUpload`); once sent, `{ upload: "finish", …, url }` checks what ' +
+            "arrived and answers `201` with the attachment.",
+          parameters: uploadParameters(),
           requestBody: {
             required: true,
-            content: json({
-              oneOf: [{ ...ref("FeedbackCreate"), not: { required: ["feedbackId"] } }, ref("CommentCreate")],
-            }),
+            content: {
+              ...json({
+                oneOf: [
+                  {
+                    ...ref("FeedbackCreate"),
+                    not: { anyOf: [{ required: ["feedbackId"] }, { required: ["upload"] }] },
+                  },
+                  ref("CommentCreate"),
+                  ref("DirectUploadStart"),
+                  ref("DirectUploadFinish"),
+                ],
+              }),
+              ...fileBodies(),
+            },
           },
           responses: {
             "201": {
-              description: "The feedback (fresh or replayed), or the comment.",
+              description:
+                "The feedback (fresh or replayed), the comment, the uploaded attachment, or a direct upload's signed request.",
               headers: protocolHeader,
-              content: json({ oneOf: [ref("Feedback"), ref("Comment")] }),
+              content: json({ oneOf: [ref("Feedback"), ref("Comment"), ref("Attachment"), ref("DirectUpload")] }),
             },
             ...withBody,
-            "404": response("Comment: the feedback does not exist in this project."),
+            "404": response(
+              "Comment: the feedback does not exist in this project. Direct upload `finish`: the file has not arrived.",
+            ),
             "409": response(
               "Feedback: its `clientId` is already used by another project. Comment: the thread holds " +
                 `${MAX_COMMENTS_PER_FEEDBACK} \`client\` comments, or the comment's \`clientId\` is already used ` +
                 "on another feedback. None is worth a retry.",
             ),
             "422": shared("ValueTooLong"),
-            "501": response("Comment: the store behind the endpoint keeps no comments."),
+            "501": response(
+              "Comment: the store behind the endpoint keeps no comments. Upload: the handler has no media storage. " +
+                "Direct upload: the storage does not sign uploads.",
+            ),
+            "503": response(
+              "Upload, or a feedback or a comment carrying attachments: the database lacks the attachments columns " +
+                "(a deploy ahead of its migration). Lists advertise no `capabilities.attachments` meanwhile; worth a " +
+                "retry once the database is migrated.",
+            ),
             ...common,
           },
         },
@@ -414,7 +508,8 @@ export function generateOpenApiDocument(): Record<string, unknown> {
       responses: {
         BadRequest: {
           description:
-            "The body is not JSON, failed validation (the first issues, as `errors`), or holds too many annotations.",
+            "The body is not JSON, failed validation (the first issues, as `errors`), holds too many annotations, " +
+            "or carries an attachment this server did not store; an upload that is empty.",
           headers: protocolHeader,
           content: json({ oneOf: [ref("Error"), ref("ValidationErrors")] }),
         },
@@ -423,13 +518,22 @@ export function generateOpenApiDocument(): Record<string, unknown> {
           "The access policy refused the action, or, under `access`, a mutation came from an origin outside " +
             "`allowedOrigins`.",
         ),
-        PayloadTooLarge: response("The body is over `maxBodyBytes` (4 MiB by default)."),
-        UnsupportedMediaType: response("Under `access`, a mutation without `Content-Type: application/json`."),
+        PayloadTooLarge: response(
+          "The body is over `maxBodyBytes` (4 MiB by default); an upload, over the limit of its kind.",
+        ),
+        UnsupportedMediaType: response(
+          "Under `access`, a mutation without `Content-Type: application/json` (or, on POST, an attachment " +
+            "type); an upload of a type the server does not take, or whose bytes do not match its type.",
+        ),
         ValueTooLong: response("A value is longer than the store's column holds: not worth a retry."),
         TooManyRequests: {
           description:
-            "Never sent by `@siteping/server`, which leaves rate limiting to the platform: a limiter in front of " +
-            "it may. Clients retry after `Retry-After`.",
+            "An upload (or a direct upload's `start`) past the budget (`media.uploadLimit`), with `Retry-After`. Otherwise never " +
+            "sent by `@siteping/server`, which leaves rate limiting to the platform: a limiter in front of it may. " +
+            "Clients retry after `Retry-After`.",
+          headers: {
+            "Retry-After": { description: "Seconds until a retry may pass.", schema: { type: "integer", minimum: 1 } },
+          },
         },
         InternalServerError: response("An unexpected failure, logged; the message `describeError` returns, if any."),
       },

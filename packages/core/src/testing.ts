@@ -15,6 +15,7 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import type { AttachmentScope, MediaAttachment } from "./attachments.js";
 import { toStorableText } from "./text.js";
 import type { CommentCreateInput, DiagnosticsSnapshot, FeedbackCreateInput, SitepingStore } from "./types.js";
 import {
@@ -80,6 +81,24 @@ function commentInput(overrides?: Partial<CommentCreateInput>): CommentCreateInp
     ...overrides,
   };
 }
+
+/** Two uploaded files, in the order they were attached. */
+const ATTACHMENTS: MediaAttachment[] = [
+  {
+    url: "https://media.example.com/siteping-media-0123456789abcdef0123456789abcdef.png",
+    mimeType: "image/png",
+    kind: "image",
+    name: "header overlap.png",
+    size: 48_213,
+  },
+  {
+    url: "https://media.example.com/siteping-media-fedcba9876543210fedcba9876543210.mp4",
+    mimeType: "video/mp4",
+    kind: "video",
+    name: "checkout-bug.mp4",
+    size: 7_340_032,
+  },
+];
 
 const MINIMAL_ANNOTATION = {
   cssSelector: "div",
@@ -225,6 +244,18 @@ export function testSitepingStore(
         const region = { xPct: 0.1234, yPct: 0.5678, wPct: 0.25, hPct: 0.125 };
         const record = await store.createFeedback(createInput({ screenshotRegion: region }));
         expect(record.screenshotRegion).toEqual(region);
+      });
+
+      it("persists attachments in order (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        const record = await store.createFeedback(createInput({ attachments: ATTACHMENTS }));
+        expect(record.attachments).toEqual(ATTACHMENTS);
+      });
+
+      it("returns a feedback created without attachments with an empty list (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        const plain = await store.createFeedback(createInput());
+        expect(plain.attachments).toEqual([]);
       });
 
       it("persists screenshotRegion as null when omitted", async () => {
@@ -548,8 +579,10 @@ export function testSitepingStore(
           console: [{ level: "warn", timestamp: "2026-01-01T00:00:00.000Z", message: "slow" }],
           network: [],
         };
+        // Attachments only where the store keeps them (`attachmentUrls`).
+        const attachments = store.attachmentUrls ? ATTACHMENTS : undefined;
         const created = await store.createFeedback(
-          createInput({ clientId: "round-trip", screenshotRegion, diagnostics }),
+          createInput({ clientId: "round-trip", screenshotRegion, diagnostics, ...(attachments && { attachments }) }),
         );
 
         for (const record of await reread("round-trip")) {
@@ -557,6 +590,7 @@ export function testSitepingStore(
           expect(record?.annotations).toEqual(created.annotations);
           expect(record?.screenshotRegion).toEqual(screenshotRegion);
           expect(record?.diagnostics).toEqual(diagnostics);
+          if (attachments) expect(record?.attachments).toEqual(attachments);
         }
       });
 
@@ -966,6 +1000,85 @@ export function testSitepingStore(
     // store without `addComment` / `deleteComment`, and runs once it has them
     // ------------------------------------------------------------------
 
+    describe("attachment URLs", () => {
+      const urlsOf = (attachments: ReadonlyArray<{ url: string }>) => attachments.map((a) => a.url);
+      const media = (name: string): MediaAttachment => ({
+        url: `https://media.example.com/${name}.png`,
+        mimeType: "image/png",
+        kind: "image",
+        name,
+        size: 1,
+      });
+
+      /**
+       * Two projects: feedback `a` (two files, a reply with one when the store
+       * keeps threads), feedback `b` in another project (one file, a reply with
+       * one), and a feedback without attachments beside `a`.
+       */
+      async function seed() {
+        const a = await store.createFeedback(
+          createInput({ clientId: "att-a", projectName: "att-p1", attachments: [media("a1"), media("a2")] }),
+        );
+        const b = await store.createFeedback(
+          createInput({ clientId: "att-b", projectName: "att-p2", attachments: [media("b1")] }),
+        );
+        await store.createFeedback(createInput({ clientId: "att-c", projectName: "att-p1" }));
+        const reply = store.addComment
+          ? await store.addComment(a.id, commentInput({ body: "", attachments: [media("r1")] }))
+          : undefined;
+        if (store.addComment) await store.addComment(b.id, commentInput({ attachments: [media("r2")] }));
+        return { a, b, reply, thread: reply ? ["https://media.example.com/r1.png"] : [] };
+      }
+      const sorted = async (scope: AttachmentScope) => (await store.attachmentUrls?.(scope))?.slice().sort();
+
+      it("lists a feedback's attachments and its thread's for the feedback (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        const { a, thread } = await seed();
+        expect(await sorted({ kind: "feedback", id: a.id })).toEqual(
+          [...urlsOf([media("a1"), media("a2")]), ...thread].sort(),
+        );
+      });
+
+      it("lists a project's attachments, its feedbacks' and their threads' (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        const { thread } = await seed();
+        expect(await sorted({ kind: "project", projectName: "att-p1" })).toEqual(
+          [...urlsOf([media("a1"), media("a2")]), ...thread].sort(),
+        );
+      });
+
+      it("lists one reply's attachments for the reply (when implemented)", async () => {
+        if (!store.attachmentUrls || !store.addComment) return;
+        const { a, reply, thread } = await seed();
+        expect(await sorted({ kind: "comment", feedbackId: a.id, commentId: reply?.id ?? "" })).toEqual(thread);
+      });
+
+      it("lists nothing for a reply named under another feedback's id (when implemented)", async () => {
+        if (!store.attachmentUrls || !store.addComment) return;
+        const { b, reply } = await seed();
+        expect(await sorted({ kind: "comment", feedbackId: b.id, commentId: reply?.id ?? "" })).toEqual([]);
+      });
+
+      it("lists nothing for an unknown feedback (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        await seed();
+        expect(await sorted({ kind: "feedback", id: "missing" })).toEqual([]);
+      });
+
+      it("lists nothing for an unknown project (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        await seed();
+        expect(await sorted({ kind: "project", projectName: "att-none" })).toEqual([]);
+      });
+
+      it("lists every stored attachment for `all` (when implemented)", async () => {
+        if (!store.attachmentUrls) return;
+        const { thread } = await seed();
+        const all = await sorted({ kind: "all" });
+        for (const url of [...urlsOf([media("a1"), media("a2"), media("b1")]), ...thread]) expect(all).toContain(url);
+      });
+    });
+
     describe("comments", () => {
       /** Every read path of the store, for one feedback: list, clientId lookup. */
       async function threadsOf(clientId: string, projectName = "test-project") {
@@ -984,6 +1097,41 @@ export function testSitepingStore(
         for (const thread of await threadsOf("empty-thread")) expect(thread).toEqual([]);
       });
 
+      it("answers a reply with its attachments, in order (when implemented)", async () => {
+        if (!store.addComment || !store.attachmentUrls) return;
+        const fb = await store.createFeedback(createInput({ clientId: "attached-answer" }));
+        const reply = await store.addComment(fb.id, commentInput({ attachments: ATTACHMENTS }));
+        expect(reply.attachments).toEqual(ATTACHMENTS);
+      });
+
+      it("returns a reply's attachments on every read (when implemented)", async () => {
+        if (!store.addComment || !store.attachmentUrls) return;
+        const fb = await store.createFeedback(createInput({ clientId: "attached-reads" }));
+        await store.addComment(fb.id, commentInput({ attachments: ATTACHMENTS }));
+        for (const thread of await threadsOf("attached-reads")) {
+          expect(thread?.map((comment) => comment.attachments)).toEqual([ATTACHMENTS]);
+        }
+      });
+
+      it("keeps a reply that is attachments only, its body empty (when implemented)", async () => {
+        if (!store.addComment || !store.attachmentUrls) return;
+        const fb = await store.createFeedback(createInput({ clientId: "attached-only" }));
+        const reply = await store.addComment(fb.id, commentInput({ body: "", attachments: ATTACHMENTS }));
+        expect(reply.body).toBe("");
+        for (const thread of await threadsOf("attached-only"))
+          expect(thread?.map((comment) => comment.body)).toEqual([""]);
+      });
+
+      it("returns a reply posted without attachments with an empty list (when implemented)", async () => {
+        if (!store.addComment || !store.attachmentUrls) return;
+        const fb = await store.createFeedback(createInput({ clientId: "attached-none" }));
+        const plain = await store.addComment(fb.id, commentInput());
+        expect(plain.attachments).toEqual([]);
+        for (const thread of await threadsOf("attached-none")) {
+          expect(thread?.map((comment) => comment.attachments)).toEqual([[]]);
+        }
+      });
+
       it("appends comments oldest first and returns the thread on every read (when implemented)", async () => {
         if (!store.addComment) return;
 
@@ -997,7 +1145,10 @@ export function testSitepingStore(
           commentInput({ body: "Fixed in the next deploy", authorEmail: "" }),
         );
 
-        expect(first).toEqual({
+        // `attachments` aside: a store that predates them may leave the key
+        // out, which reads as none (the attachment cases cover the rest).
+        const { attachments: firstAttachments, ...firstFields } = first;
+        expect(firstFields).toEqual({
           id: expect.any(String),
           feedbackId: fb.id,
           body: "Still broken on staging",
@@ -1007,6 +1158,7 @@ export function testSitepingStore(
           clientId: "c-first",
           createdAt: expect.any(Date),
         });
+        expect(firstAttachments ?? []).toEqual([]);
         expect(second.id).not.toBe(first.id);
         expect(second.authorEmail).toBe("");
         expect(second.createdAt.getTime()).toBeGreaterThanOrEqual(first.createdAt.getTime());

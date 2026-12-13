@@ -77,6 +77,27 @@ export interface Translations {
   "comments.send": string;
   "comments.delete": string;
   "comments.failed": string;
+  // Attachments — images and videos on a feedback or a reply
+  "attachments.label": string;
+  /** A file named with its place among a message's files, so two files of one name get two names (a pasted screenshot is always image.png). */
+  "attachments.numbered": string;
+  "attachments.add": string;
+  "attachments.addAria": string;
+  "attachments.remove": string;
+  "attachments.uploading": string;
+  "attachments.failed": string;
+  "attachments.uploadFailed": string;
+  "attachments.unsupported": string;
+  "attachments.tooLarge": string;
+  "attachments.tooMany": string;
+  "attachments.open": string;
+  "attachments.added": string;
+  "attachments.removed": string;
+  "attachments.enlarge": string;
+  /** In place of a video the browser cannot play (a codec it lacks, a file gone). */
+  "attachments.unplayable": string;
+  "attachments.download": string;
+  "attachments.downloadShort": string;
 
   // Footer hint bar
   "hints.navigate": string;

@@ -1,8 +1,11 @@
 import {
+  type AttachmentScope,
+  attachmentUrlsIn,
   type CommentCreateInput,
   type CommentCreateOutcome,
   type CommentRecord,
   clampPagination,
+  createSchemaProbe,
   type FeedbackCreateInput,
   type FeedbackPage,
   type FeedbackQuery,
@@ -15,8 +18,11 @@ import {
   isStoreNotFound,
   isUnreachableOffset,
   MAX_COMMENTS_PER_FEEDBACK,
+  type MediaAttachment,
   SCREENSHOT_DELETE_CONCURRENCY,
+  type SchemaProbe,
   type ScreenshotStorage,
+  SITEPING_MODELS,
   SitepingConfigError,
   type SitepingLogger,
   type SitepingStore,
@@ -24,6 +30,7 @@ import {
   StoreDuplicateError,
   StoreLimitError,
   StoreNotFoundError,
+  StorePersistenceError,
   StoreValueTooLongError,
   screenshotMimeType,
   settleWithConcurrencyLimit,
@@ -96,6 +103,11 @@ export type {
   WebhookType,
 } from "@siteping/server";
 export { dispatchWebhook, dispatchWebhooks, isSitepingConfigError, WEBHOOK_EVENTS } from "@siteping/server";
+export {
+  createPrismaUploadLimiter,
+  type PrismaUploadWindowDelegate,
+  type SitepingPrismaUploadWindowClient,
+} from "./upload-limiter.js";
 
 // ---------------------------------------------------------------------------
 // Minimal PrismaClient shape expected by this adapter
@@ -179,6 +191,34 @@ export interface SitepingPrismaClient {
  */
 const OLDEST_FIRST = [{ createdAt: "asc" }, { id: "asc" }] as const;
 const INCLUDE_ANNOTATIONS = { annotations: { orderBy: OLDEST_FIRST } } as const;
+
+/** A row's `attachments` column: `null` when there are none, absent before `sync` added it. */
+type AttachmentsColumn = { attachments?: MediaAttachment[] | null };
+
+/** A comment row as a record — its attachments as a list, empty when there are none. */
+function toCommentRecord(row: unknown): CommentRecord {
+  const comment = row as Omit<CommentRecord, "attachments"> & AttachmentsColumn;
+  return { ...comment, attachments: comment.attachments ?? [] };
+}
+
+/** A feedback row as a record — its attachments and its thread's as lists. */
+function toFeedbackRecord(row: unknown): FeedbackRecord {
+  const feedback = row as Omit<FeedbackRecord, "attachments"> & AttachmentsColumn;
+  return {
+    ...feedback,
+    attachments: feedback.attachments ?? [],
+    ...(feedback.comments && { comments: feedback.comments.map(toCommentRecord) }),
+  };
+}
+
+/**
+ * `attachments` for an insert: only when there are some, so a host whose
+ * schema predates the column (no `npx @siteping/cli sync` yet) keeps
+ * storing messages without them.
+ */
+function attachmentsColumn(attachments: MediaAttachment[] | undefined): { attachments?: MediaAttachment[] } {
+  return attachments && attachments.length > 0 ? { attachments } : {};
+}
 /** Read shape once the client has the `SitepingComment` model: the thread too, oldest first. */
 const INCLUDE_ANNOTATIONS_AND_COMMENTS = {
   annotations: { orderBy: OLDEST_FIRST },
@@ -232,6 +272,130 @@ function detectActiveProvider(prisma: unknown): string | null {
   }
 }
 
+/** The generated client's own view of its models — Prisma 5 and later keep it on the client. */
+interface PrismaDataModelProbe {
+  _runtimeDataModel?: { models?: Record<string, { fields?: ReadonlyArray<{ name?: unknown }> } | undefined> };
+}
+
+/**
+ * Whether the generated client has the `attachments` column on both SitePing
+ * models — `npx @siteping/cli sync` adds it. Read from the client's runtime
+ * data model (not a public API, hence the `attachments` override); `false`
+ * when it cannot tell.
+ */
+function detectAttachmentColumns(prisma: unknown): boolean {
+  try {
+    const models = (prisma as PrismaDataModelProbe | null | undefined)?._runtimeDataModel?.models;
+    const has = (model: string) => models?.[model]?.fields?.some((field) => field?.name === "attachments") === true;
+    return has("SitepingFeedback") && has("SitepingComment");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the generated client's runtime data model can be read at all —
+ * when it can, {@link detectAttachmentColumns} is an answer, not a guess.
+ */
+function canReadDataModel(prisma: unknown): boolean {
+  try {
+    const models = (prisma as PrismaDataModelProbe | null | undefined)?._runtimeDataModel?.models;
+    return typeof models?.SitepingComment === "object" && models.SitepingComment !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether `error` is Prisma refusing a query that names `attachments` on a
+ * client generated without the field (`PrismaClientValidationError`,
+ * "Unknown field `attachments`" in a `select`, "Unknown argument" in a
+ * `where`): the client needs `npx @siteping/cli sync`, then `prisma generate`.
+ */
+function isUnknownAttachmentsFieldError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === "PrismaClientValidationError" &&
+    /Unknown (field|argument) `attachments`/.test(error.message)
+  );
+}
+
+/** Most feedback ids one `in` filter carries when listing a project's thread attachments, and most rows a page of the sweep's read of every attachment holds. */
+const ATTACHMENT_LOOKUP_CHUNK = 1000;
+
+/**
+ * Logged when `attachments: true` meets a generated client that visibly has
+ * no `attachments` field: every query naming it would throw, so the option
+ * is set aside rather than break lists and deletes.
+ */
+const ATTACHMENTS_CLIENT_WARNING =
+  "[siteping] PrismaStore: `attachments: true`, but the generated Prisma client has no `attachments` field — " +
+  "attachments stay off. Run 'npx @siteping/cli sync', then 'npx prisma db push' (or your migrations) and " +
+  "'npx prisma generate'.";
+
+/** Logged once when the store finds the `attachments` columns missing — it keeps working without them. */
+const ATTACHMENTS_OFF_WARNING =
+  "[siteping] PrismaStore: the database has no `attachments` columns yet — attachments are off until they exist " +
+  "(checked again every 30 seconds, no restart needed). Run 'npx prisma db push' (or apply your migrations).";
+
+/** Why a message carrying attachments is refused while the columns are missing. */
+const ATTACHMENTS_NOT_MIGRATED =
+  "[siteping] PrismaStore: attachments cannot be stored before the database has the `attachments` columns";
+
+/**
+ * Whether a Prisma error says a column is missing: P2022 from Prisma's own
+ * engine, or — through a driver adapter (Prisma 7: libSQL, pg…), which
+ * reports a raw database error — the database's own words: SQLite "no such
+ * column", PostgreSQL 42703 "column … does not exist", MySQL 1054 "Unknown
+ * column".
+ */
+function isMissingColumnError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (hasOwn(error, "code") && error.code === "P2022") return true;
+  const cause = (
+    error as { meta?: { driverAdapterError?: { cause?: { originalCode?: unknown; originalMessage?: unknown } } } }
+  ).meta?.driverAdapterError?.cause;
+  if (cause?.originalCode === "42703" || cause?.originalCode === "1054") return true;
+  const missing = /no such column|column .{1,200} does not exist|Unknown column/i;
+  return (
+    missing.test(error.message) || (typeof cause?.originalMessage === "string" && missing.test(cause.originalMessage))
+  );
+}
+
+/** A field of the generated client's runtime data model. */
+interface RuntimeField {
+  name?: unknown;
+  kind?: unknown;
+}
+
+/**
+ * `select` of every scalar column of `model` but `attachments` — from the
+ * generated client's runtime data model (columns of your own included),
+ * else from `SITEPING_MODELS`.
+ */
+function scalarsWithoutAttachments(
+  prisma: unknown,
+  model: "SitepingFeedback" | "SitepingComment",
+): Record<string, true> {
+  let names: string[] | null = null;
+  try {
+    const fields = (prisma as PrismaDataModelProbe | null | undefined)?._runtimeDataModel?.models?.[model]?.fields as
+      | ReadonlyArray<RuntimeField>
+      | undefined;
+    if (Array.isArray(fields)) {
+      names = fields.flatMap((field) =>
+        typeof field?.name === "string" && (field.kind === "scalar" || field.kind === "enum") ? [field.name] : [],
+      );
+    }
+  } catch {
+    names = null;
+  }
+  names ??= Object.entries(SITEPING_MODELS[model].fields).flatMap(([name, field]) =>
+    "relation" in field ? [] : [name],
+  );
+  return Object.fromEntries(names.filter((name) => name !== "attachments").map((name) => [name, true]));
+}
+
 /**
  * Options accepted by `PrismaStore`.
  */
@@ -265,6 +429,21 @@ export interface PrismaStoreOptions {
    * logger that throws or rejects never fails the store.
    */
   logger?: SitepingWarnLogger | undefined;
+  /**
+   * Whether the schema has the `attachments` columns (`Json?` on
+   * `SitepingFeedback` and `SitepingComment`, added by `npx @siteping/cli
+   * sync`). Detected from the generated client when omitted. Without them the
+   * store keeps no attachments, and the server's `media` option refuses to
+   * start over it.
+   *
+   * `false` turns attachments off on a synced schema. `true` turns them on
+   * where the detection cannot read the client's data model (it is not a
+   * public Prisma API); it cannot add a field the client was generated
+   * without: on such a client the store logs why, and keeps them off. Either
+   * way, a database still missing the columns keeps them off until it has
+   * them (checked every 30 seconds).
+   */
+  attachments?: boolean | undefined;
 }
 
 /** `where` filter shape passed to `findMany` / `count`. Each field maps to a typed Prisma filter. */
@@ -381,6 +560,30 @@ export class PrismaStore implements SitepingStore {
   declare readonly addCommentIfAbsent?: (feedbackId: string, data: CommentCreateInput) => Promise<CommentCreateOutcome>;
   /** Delete one comment from a feedback's thread — defined under the same condition as {@link addComment}. */
   declare readonly deleteComment?: (feedbackId: string, commentId: string) => Promise<void>;
+  /**
+   * The attachment URLs of a feedback, reply, project or of everything —
+   * defined only when the client has the comment model and the `attachments`
+   * columns (see `PrismaStoreOptions.attachments`), unless a subclass defines
+   * its own.
+   */
+  declare readonly attachmentUrls?: (scope: AttachmentScope) => Promise<string[]>;
+  /**
+   * Whether the database has the `attachments` columns — defined with
+   * {@link attachmentUrls}. `false` on a deploy ahead of `npx prisma db
+   * push`: the store then reads and writes without them (see
+   * `SitepingStore.canKeepAttachments`).
+   */
+  declare readonly canKeepAttachments?: () => Promise<boolean>;
+  /** Checks the database for the `attachments` columns, when the store keeps attachments. */
+  private readonly attachmentColumns: SchemaProbe | null = null;
+  /**
+   * The read shapes without the `attachments` columns — set when the
+   * generated client has them, so it would read them on every query.
+   */
+  private readonly withoutAttachments: {
+    feedback: Record<string, unknown>;
+    comment: Record<string, true>;
+  } | null = null;
 
   constructor(prisma: SitepingPrismaClient, options: PrismaStoreOptions = {}) {
     this.prisma = prisma;
@@ -396,6 +599,31 @@ export class PrismaStore implements SitepingStore {
       const addCommentIfAbsent = this.addCommentIfAbsent;
       if (addCommentIfAbsent) this.addComment ??= async (id, data) => (await addCommentIfAbsent(id, data)).comment;
       this.deleteComment ??= (feedbackId, commentId) => this.removeComment(comments, feedbackId, commentId);
+      const clientHasColumns = detectAttachmentColumns(prisma);
+      // `true` stands in for a detection that cannot see the data model; on a
+      // client that visibly lacks the field it would only break every query.
+      const forcedOnAClientWithout = options.attachments === true && !clientHasColumns && canReadDataModel(prisma);
+      if (forcedOnAClientWithout) warnSafely(this.logger, ATTACHMENTS_CLIENT_WARNING, {});
+      if ((options.attachments ?? clientHasColumns) && !forcedOnAClientWithout) {
+        this.attachmentUrls ??= (scope) => this.listAttachmentUrls(comments, scope);
+        const columns = createSchemaProbe({
+          probe: () => this.probeAttachmentColumns(comments),
+          onMissing: () => warnSafely(this.logger, ATTACHMENTS_OFF_WARNING, {}),
+        });
+        this.attachmentColumns = columns;
+        this.canKeepAttachments ??= () => columns.ready();
+      }
+      if (clientHasColumns || this.attachmentColumns) {
+        const comment = scalarsWithoutAttachments(prisma, "SitepingComment");
+        this.withoutAttachments = {
+          comment,
+          feedback: {
+            ...scalarsWithoutAttachments(prisma, "SitepingFeedback"),
+            annotations: { orderBy: OLDEST_FIRST },
+            comments: { orderBy: OLDEST_FIRST, select: comment },
+          },
+        };
+      }
     }
     if (typeof options.caseInsensitiveSearch === "boolean") {
       this.caseInsensitiveSearch = options.caseInsensitiveSearch;
@@ -419,6 +647,7 @@ export class PrismaStore implements SitepingStore {
    * nothing. Without one, the data URL is stored inline in the same insert.
    */
   async createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord> {
+    await this.assertAttachmentsStorable(data.attachments);
     const storable = toStorableValue(data);
     const dataUrl = storable.screenshotDataUrl || null;
     const storage = this.screenshotStorage;
@@ -434,11 +663,13 @@ export class PrismaStore implements SitepingStore {
     const url = await this.uploadScreenshot(storage, dataUrl, context);
     if (url === null) return record;
     try {
-      return (await this.prisma.sitepingFeedback.update({
-        where: { id: record.id },
-        data: { screenshotUrl: url },
-        include: this.include,
-      })) as FeedbackRecord;
+      return toFeedbackRecord(
+        await this.prisma.sitepingFeedback.update({
+          where: { id: record.id },
+          data: { screenshotUrl: url },
+          ...(await this.feedbackRead()),
+        }),
+      );
     } catch (error) {
       // As after a failed upload, the feedback stays without its screenshot;
       // the object was uploaded for this row alone, so nothing else loses it.
@@ -456,7 +687,7 @@ export class PrismaStore implements SitepingStore {
   }
 
   private async insertFeedback(data: FeedbackCreateInput, screenshotUrl: string | null): Promise<FeedbackRecord> {
-    return (await this.prisma.sitepingFeedback.create({
+    const row = await this.prisma.sitepingFeedback.create({
       data: {
         projectName: data.projectName,
         type: data.type,
@@ -474,6 +705,7 @@ export class PrismaStore implements SitepingStore {
         // and Prisma will throw if we pass an unknown column, so omit the
         // key entirely when diagnostics is null.
         ...(data.diagnostics ? { diagnostics: data.diagnostics } : {}),
+        ...attachmentsColumn(data.attachments),
         viewport: data.viewport,
         userAgent: data.userAgent,
         authorName: data.authorName,
@@ -503,8 +735,9 @@ export class PrismaStore implements SitepingStore {
           })),
         },
       },
-      include: this.include,
-    })) as FeedbackRecord;
+      ...(await this.feedbackRead()),
+    });
+    return toFeedbackRecord(row);
   }
 
   /**
@@ -590,10 +823,11 @@ export class PrismaStore implements SitepingStore {
   }
 
   async findByClientId(clientId: string): Promise<FeedbackRecord | null> {
-    return (await this.prisma.sitepingFeedback.findUnique({
+    const row = await this.prisma.sitepingFeedback.findUnique({
       where: { clientId: toStorableText(clientId) },
-      include: this.include,
-    })) as FeedbackRecord | null;
+      ...(await this.feedbackRead()),
+    });
+    return row ? toFeedbackRecord(row) : null;
   }
 
   async getFeedbacks(query: FeedbackQuery): Promise<FeedbackPage> {
@@ -628,7 +862,7 @@ export class PrismaStore implements SitepingStore {
     const [feedbacks, total] = await Promise.all([
       this.prisma.sitepingFeedback.findMany({
         where,
-        include: this.include,
+        ...(await this.feedbackRead()),
         // `id` breaks createdAt ties: SQL leaves equal rows unordered, so
         // OFFSET pages could otherwise repeat one row and skip another.
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -638,19 +872,21 @@ export class PrismaStore implements SitepingStore {
       this.prisma.sitepingFeedback.count({ where }),
     ]);
 
-    return { feedbacks: feedbacks as FeedbackRecord[], total };
+    return { feedbacks: (feedbacks as unknown[]).map(toFeedbackRecord), total };
   }
 
   async updateFeedback(id: string, data: FeedbackUpdateInput): Promise<FeedbackRecord> {
     try {
-      return (await this.prisma.sitepingFeedback.update({
-        where: { id: toStorableText(id) },
-        data: {
-          status: data.status,
-          resolvedAt: data.resolvedAt,
-        },
-        include: this.include,
-      })) as FeedbackRecord;
+      return toFeedbackRecord(
+        await this.prisma.sitepingFeedback.update({
+          where: { id: toStorableText(id) },
+          data: {
+            status: data.status,
+            resolvedAt: data.resolvedAt,
+          },
+          ...(await this.feedbackRead()),
+        }),
+      );
     } catch (error) {
       throw toStoreError(error);
     }
@@ -670,6 +906,7 @@ export class PrismaStore implements SitepingStore {
     submittedFeedbackId: string,
     submitted: CommentCreateInput,
   ): Promise<CommentCreateOutcome> {
+    await this.assertAttachmentsStorable(submitted.attachments);
     const feedbackId = toStorableText(submittedFeedbackId);
     const data = toStorableValue(submitted);
     const replayed = await this.findComment(comments, data.clientId);
@@ -682,16 +919,20 @@ export class PrismaStore implements SitepingStore {
     }
 
     try {
-      const comment = (await comments.create({
-        data: {
-          feedback: { connect: { id: feedbackId } },
-          body: data.body,
-          authorName: data.authorName,
-          authorEmail: data.authorEmail,
-          authorRole: data.authorRole,
-          clientId: data.clientId,
-        },
-      })) as CommentRecord;
+      const comment = toCommentRecord(
+        await comments.create({
+          data: {
+            feedback: { connect: { id: feedbackId } },
+            body: data.body,
+            authorName: data.authorName,
+            authorEmail: data.authorEmail,
+            authorRole: data.authorRole,
+            clientId: data.clientId,
+            ...attachmentsColumn(data.attachments),
+          },
+          ...(await this.commentRead()),
+        }),
+      );
       return { comment, created: true };
     } catch (error) {
       const winner = isStoreDuplicate(error) ? await this.findComment(comments, data.clientId) : null;
@@ -701,7 +942,117 @@ export class PrismaStore implements SitepingStore {
   }
 
   private async findComment(comments: PrismaModelDelegate, clientId: string): Promise<CommentRecord | null> {
-    return (await comments.findUnique({ where: { clientId } })) as CommentRecord | null;
+    const row = await comments.findUnique({ where: { clientId }, ...(await this.commentRead()) });
+    return row ? toCommentRecord(row) : null;
+  }
+
+  /**
+   * Whether both tables have their `attachments` column: `false` on Prisma's
+   * "column does not exist" (P2022, or a driver adapter's message), and on a
+   * client generated without the field (`attachments: true` where the data
+   * model could not be read). Any other failure (the database down) rejects.
+   */
+  private async probeAttachmentColumns(comments: PrismaModelDelegate): Promise<boolean> {
+    try {
+      await Promise.all([
+        this.prisma.sitepingFeedback.findMany({ select: { attachments: true }, take: 1 }),
+        comments.findMany({ select: { attachments: true }, take: 1 }),
+      ]);
+      return true;
+    } catch (error) {
+      if (isMissingColumnError(error) || isUnknownAttachmentsFieldError(error)) return false;
+      throw error;
+    }
+  }
+
+  /**
+   * Whether queries must leave the `attachments` columns out: the client
+   * knows them, but the store keeps none, or the database lacks them.
+   */
+  private async readsWithoutAttachments(): Promise<boolean> {
+    if (!this.withoutAttachments) return false;
+    if (!this.attachmentColumns) return true;
+    return !(await this.attachmentColumns.ready());
+  }
+
+  /** How a feedback query reads its rows: every column, or all but `attachments`. */
+  private async feedbackRead(): Promise<{ include: PrismaStore["include"] } | { select: Record<string, unknown> }> {
+    return this.withoutAttachments && (await this.readsWithoutAttachments())
+      ? { select: this.withoutAttachments.feedback }
+      : { include: this.include };
+  }
+
+  /** How a comment query reads its row: every column, or all but `attachments`. */
+  private async commentRead(): Promise<{ select?: Record<string, true> }> {
+    return this.withoutAttachments && (await this.readsWithoutAttachments())
+      ? { select: this.withoutAttachments.comment }
+      : {};
+  }
+
+  /** Refuse a message with attachments the database cannot hold, rather than fail on Prisma's error. */
+  private async assertAttachmentsStorable(attachments: readonly unknown[] | undefined): Promise<void> {
+    if ((attachments?.length ?? 0) > 0 && (await this.readsWithoutAttachments())) {
+      throw new StorePersistenceError(ATTACHMENTS_NOT_MIGRATED);
+    }
+  }
+
+  /** The attachment URLs stored on what `scope` names — see `SitepingStore.attachmentUrls`. */
+  private async listAttachmentUrls(comments: PrismaModelDelegate, scope: AttachmentScope): Promise<string[]> {
+    if (await this.readsWithoutAttachments()) return [];
+    const select = { attachments: true } as const;
+    const urlsOf = (rows: unknown[]) =>
+      rows.flatMap((row) => attachmentUrlsIn((row as { attachments?: unknown }).attachments));
+    const feedbacks = this.prisma.sitepingFeedback;
+    switch (scope.kind) {
+      case "comment":
+        return urlsOf(
+          await comments.findMany({
+            where: { id: toStorableText(scope.commentId), feedbackId: toStorableText(scope.feedbackId) },
+            select,
+          }),
+        );
+      case "feedback": {
+        const id = toStorableText(scope.id);
+        const [own, thread] = await Promise.all([
+          feedbacks.findMany({ where: { id }, select }),
+          comments.findMany({ where: { feedbackId: id }, select }),
+        ]);
+        return [...urlsOf(own), ...urlsOf(thread)];
+      }
+      case "project": {
+        const rows = (await feedbacks.findMany({
+          where: { projectName: toStorableText(scope.projectName) },
+          select: { id: true, attachments: true },
+        })) as Array<{ id: string; attachments?: unknown }>;
+        const urls = urlsOf(rows);
+        for (let start = 0; start < rows.length; start += ATTACHMENT_LOOKUP_CHUNK) {
+          const ids = rows.slice(start, start + ATTACHMENT_LOOKUP_CHUNK).map((row) => row.id);
+          urls.push(...urlsOf(await comments.findMany({ where: { feedbackId: { in: ids } }, select })));
+        }
+        return urls;
+      }
+      case "all": {
+        // Every row of both tables, a page at a time by id: the sweep asks for
+        // this, and a table of many messages need not come back in one array.
+        const everyUrl = async (delegate: PrismaModelDelegate): Promise<string[]> => {
+          const urls: string[] = [];
+          let after: string | null = null;
+          for (;;) {
+            const page = (await delegate.findMany({
+              ...(after === null ? {} : { where: { id: { gt: after } } }),
+              select: { id: true, attachments: true },
+              orderBy: { id: "asc" },
+              take: ATTACHMENT_LOOKUP_CHUNK,
+            })) as Array<{ id: string; attachments?: unknown }>;
+            urls.push(...urlsOf(page));
+            if (page.length < ATTACHMENT_LOOKUP_CHUNK) return urls;
+            after = page[page.length - 1]?.id ?? null;
+          }
+        };
+        const [own, thread] = await Promise.all([everyUrl(feedbacks), everyUrl(comments)]);
+        return [...own, ...thread];
+      }
+    }
   }
 
   /**
@@ -719,7 +1070,10 @@ export class PrismaStore implements SitepingStore {
     try {
       // Prisma returns the deleted row — the only chance to learn which
       // screenshot object the feedback owned.
-      deleted = (await this.prisma.sitepingFeedback.delete({ where: { id: toStorableText(id) } })) as {
+      deleted = (await this.prisma.sitepingFeedback.delete({
+        where: { id: toStorableText(id) },
+        select: { screenshotUrl: true },
+      })) as {
         screenshotUrl?: string | null;
       } | null;
     } catch (error) {
@@ -803,6 +1157,11 @@ export interface PrismaHandlerPrismaSource {
    * auto-detection and per-provider semantics.
    */
   caseInsensitiveSearch?: boolean;
+  /**
+   * Override the detection of the `attachments` columns for the built-in
+   * `PrismaStore` — see `PrismaStoreOptions.attachments`.
+   */
+  attachments?: boolean;
   /** Pass either `prisma` or `store`, never both. */
   store?: never;
 }
@@ -817,6 +1176,8 @@ export interface PrismaHandlerStoreSource {
   screenshotStorage?: never;
   /** `prisma` only: a custom store owns its search semantics. */
   caseInsensitiveSearch?: never;
+  /** `prisma` only: a custom store says itself whether it keeps attachments (`attachmentUrls`). */
+  attachments?: never;
 }
 
 /**
@@ -843,12 +1204,18 @@ function takesWarnings(logger: unknown): logger is SitepingWarnLogger {
 }
 
 /**
- * Setup hint for Prisma's "table does not exist" error (P2021) — any SitePing
- * table: a client generated after `sync` also reads `SitepingComment`.
+ * Setup hints for a database behind its schema: Prisma's "table does not
+ * exist" (P2021) — any SitePing table: a client generated after `sync` also
+ * reads `SitepingComment` — and "column does not exist" (P2022): a client
+ * generated from a synced schema, deployed before the database was migrated
+ * (the `attachments` columns, after an upgrade).
  */
 function describePrismaError(error: unknown): string | undefined {
   if (hasOwn(error, "code") && error.code === "P2021") {
     return "A SitePing table is missing. Run 'npx prisma db push' (or apply your migrations) to create it.";
+  }
+  if (isMissingColumnError(error)) {
+    return "A SitePing column is missing. Run 'npx @siteping/cli sync', then 'npx prisma db push' (or apply your migrations).";
   }
   return undefined;
 }
@@ -895,6 +1262,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>({
   store: providedStore,
   screenshotStorage,
   caseInsensitiveSearch,
+  attachments,
   describeError,
   ...serverOptions
 }: HandlerOptions | PrismaAccessHandlerOptions<Principal>): SitepingHandler {
@@ -914,6 +1282,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>({
     new PrismaStore(prisma as NonNullable<typeof prisma>, {
       screenshotStorage,
       ...(typeof caseInsensitiveSearch === "boolean" ? { caseInsensitiveSearch } : {}),
+      ...(typeof attachments === "boolean" ? { attachments } : {}),
       // The handler's logger reports the store's warnings too, when it takes them (console, winston…).
       ...(takesWarnings(serverOptions.logger) ? { logger: serverOptions.logger } : {}),
     });

@@ -1,18 +1,30 @@
 import type {
+  AttachmentMimeType,
   CommentPayload,
   CommentRecord,
   FeedbackCreateInput,
   FeedbackRecord,
+  MediaStorage,
   SitepingLogger,
   SitepingStore,
 } from "@siteping/core";
+import type { SweepMediaOptions, SweepMediaResult } from "./media-sweep.js";
+import type { UploadLimitOptions } from "./upload-limit.js";
 import type { WebhookConfig } from "./webhooks.js";
 
 /** HTTP methods served by `createSitepingHandler`. */
 export type SitepingHttpMethod = "GET" | "POST" | "PATCH" | "DELETE" | "OPTIONS";
 
 /** What a request does, as `SitepingAccessControl.authorize` sees it. */
-export type SitepingAction = "create" | "list" | "update" | "delete" | "deleteAll" | "createComment" | "deleteComment";
+export type SitepingAction =
+  | "create"
+  | "list"
+  | "update"
+  | "delete"
+  | "deleteAll"
+  | "createComment"
+  | "deleteComment"
+  | "uploadMedia";
 
 /** The request being served, and who sent it. */
 export interface SitepingRequestContext<Principal> {
@@ -150,6 +162,91 @@ export interface SitepingLifecycleHooks<Principal> {
   onCommentCreated?(comment: SitepingCreatedComment, context: SitepingRequestContext<Principal>): void | Promise<void>;
 }
 
+/**
+ * Image and video attachments — what `createSitepingHandler` accepts on its
+ * media route and lets feedbacks and replies carry.
+ *
+ * The route is a `POST` to the endpoint whose body is the file itself, its
+ * `Content-Type` an accepted type, with `?projectName=<project>&name=<file
+ * name>`. The handler checks the type against the file's first bytes and the
+ * size against the limits, asks the access policy (`action: "uploadMedia"`),
+ * stores it through `storage` and answers `201` with the `MediaAttachment`
+ * to send with the message. A message's attachments must then be ones this
+ * storage `owns`.
+ */
+export interface SitepingMediaOptions {
+  /** Where the files go — `createMediaStorage` from `@siteping/screenshot-storage`, or your own. */
+  storage: MediaStorage;
+  /**
+   * Accepted content types — every `ATTACHMENT_MIME_TYPES` entry by default.
+   * A subset only (no SVG, ever: opened directly, it runs scripts with the
+   * origin that serves it); anything else refuses to start.
+   */
+  mimeTypes?: ReadonlyArray<AttachmentMimeType> | undefined;
+  /**
+   * Largest image accepted, in bytes — 10 MiB by default, a phone photo with
+   * room to spare (the widget redraws photos at 4096 px at most). Through
+   * the media route, an upload is held in this process's memory while it is
+   * checked and stored: this is also the memory one image upload may take.
+   */
+  maxImageBytes?: number | undefined;
+  /**
+   * Largest video accepted, in bytes — 100 MiB by default, a few minutes of
+   * screen recording. Through the media route, each upload in flight holds
+   * up to this much memory: lower it on a small server, or send files
+   * straight to the bucket (`createMediaStorage(s3, { directUpload: true })`).
+   * 4 MiB by default on a serverless platform, see `recording`.
+   */
+  maxVideoBytes?: number | undefined;
+  /**
+   * Whether clients may offer to record the screen (the widget's Record
+   * button), the recording sent as a video within `maxVideoBytes`. On by
+   * default — except on a serverless platform without direct uploads, see
+   * below.
+   *
+   * **Serverless platforms** (Vercel, Netlify, AWS Lambda — recognised by
+   * the `VERCEL`, `NETLIFY` or `AWS_LAMBDA_FUNCTION_NAME` variable) cap a
+   * request body at a few megabytes. Over a storage without direct uploads
+   * (`createMediaStorage(s3, { directUpload: true })`), files go through
+   * this handler, so the defaults follow the cap: `maxImageBytes` and
+   * `maxVideoBytes` become 4 MiB and `recording` is off, and the handler
+   * says so once at startup. Options you set are kept as they are.
+   */
+  recording?: boolean | undefined;
+  /**
+   * The upload budget: 500 uploads and 2 GiB per project and hour by
+   * default, counted in this process. Past it, the media route answers `429`
+   * with `Retry-After`. Uploads the access policy lets speak as the team
+   * (the `apiKey`, `canCommentAsTeam`) are not counted. `false` turns it off
+   * — for a limiter you already run in front of the endpoint.
+   */
+  uploadLimit?: UploadLimitOptions | false | undefined;
+  /**
+   * The clean-up of uploads no message holds — files uploaded for a
+   * feedback or a reply that was never sent. On by default when the storage
+   * can list and delete its files (`createMediaStorage` over the S3,
+   * filesystem, database or memory backends): after an upload, the handler
+   * starts one in the background when the last one in this process is older
+   * than `everyMs`, and removes the unreferenced files older than
+   * `olderThanMs`. Run it from a cron job instead with `handler.sweepMedia()`
+   * — on serverless platforms, where a process seldom lives that long — and
+   * turn this off with `false`.
+   */
+  sweep?: SitepingMediaSweepOptions | false | undefined;
+}
+
+/** When the automatic media sweep runs — see `SitepingMediaOptions.sweep`. */
+export interface SitepingMediaSweepOptions {
+  /** Least time between two automatic sweeps of one process, in milliseconds — six hours by default. */
+  everyMs?: number | undefined;
+  /**
+   * Leave uploads younger than this alone, in milliseconds — 24 hours by
+   * default: a visitor may still be writing the message the file is for. A
+   * draft left open longer loses its files.
+   */
+  olderThanMs?: number | undefined;
+}
+
 /** Options shared by both access policies. */
 export interface SitepingHandlerBaseOptions<Principal> {
   /** Persistence backend — any `SitepingStore` (Prisma, Drizzle, memory, your own). */
@@ -162,7 +259,13 @@ export interface SitepingHandlerBaseOptions<Principal> {
    */
   allowedOrigins?: ReadonlyArray<string> | undefined;
   /**
-   * Largest request body accepted, in bytes — 4 MiB by default, twice the
+   * Image and video attachments on feedbacks and replies — see
+   * `SitepingMediaOptions`. Without it, the media route answers `501` and a
+   * message carrying attachments `400`.
+   */
+  media?: SitepingMediaOptions | undefined;
+  /**
+   * Largest JSON request body accepted, in bytes — 4 MiB by default, twice the
    * largest submission the validation accepts. A longer body answers 413:
    * refused on its `Content-Length`, or once that many bytes have streamed
    * in, before any of it is parsed.
@@ -342,4 +445,12 @@ export interface SitepingHandler {
   GET: (request: Request) => Promise<Response>;
   PATCH: (request: Request) => Promise<Response>;
   DELETE: (request: Request) => Promise<Response>;
+  /**
+   * Remove the uploads no message holds, now — for a cron job (Vercel Cron,
+   * GitHub Actions, a system crontab calling your route). One run at a time
+   * per process. Rejects without `media`, or when its storage cannot list or
+   * delete files. Skips (`skipped: "not-migrated"`) while the database lacks
+   * the `attachments` columns, where every file would look unattached.
+   */
+  sweepMedia(options?: SweepMediaOptions): Promise<SweepMediaResult>;
 }

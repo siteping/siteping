@@ -132,6 +132,9 @@ const _SITEPING_MODELS = {
       authorEmail: { type: "String", maxLength: IDENTITY_FIELD_MAX_LENGTH },
       clientId: { type: "String", isUnique: true, maxLength: CLIENT_ID_MAX_LENGTH },
       resolvedAt: { type: "DateTime", optional: true },
+      // Uploaded images and videos: a JSON list of { url, mimeType, kind, name, size }.
+      // Right before createdAt, where `sync` adds a field to an existing model.
+      attachments: { type: "Json", optional: true },
       createdAt: { type: "DateTime", default: "now()" },
       updatedAt: { type: "DateTime", isUpdatedAt: true },
       annotations: {
@@ -205,10 +208,24 @@ const _SITEPING_MODELS = {
       authorEmail: { type: "String", maxLength: IDENTITY_FIELD_MAX_LENGTH },
       authorRole: { type: "String", default: '"client"' },
       clientId: { type: "String", isUnique: true, maxLength: CLIENT_ID_MAX_LENGTH },
+      // Uploaded images and videos, as on SitepingFeedback.
+      attachments: { type: "Json", optional: true },
       createdAt: { type: "DateTime", default: "now()" },
     },
     // A thread is read oldest first, one feedback at a time.
     indexes: [{ fields: ["feedbackId", "createdAt"] }],
+  },
+  // The upload budget's counts, shared by every instance of the handler
+  // (`createPrismaUploadLimiter`): one row per key and window, deleted once
+  // the window has passed. `id` is the key's hash and the window's start.
+  SitepingUploadWindow: {
+    fields: {
+      id: { type: "String", isId: true, maxLength: 64 },
+      uploads: { type: "Int" },
+      bytes: { type: "BigInt" },
+      expiresAt: { type: "DateTime" },
+    },
+    indexes: [{ fields: ["expiresAt"] }],
   },
 } as const satisfies Record<string, ModelDef>;
 

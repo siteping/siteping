@@ -5,6 +5,7 @@ import {
   type SitepingStore,
 } from "@siteping/core";
 import { LIST_QUERY_KEYS } from "../constants.js";
+import { attachmentCapabilities, attachmentsReady, type ResolvedMedia } from "../media.js";
 import type { Pipeline, WireFeedback } from "../pipeline.js";
 import { getQuerySchema } from "../validation.js";
 
@@ -22,6 +23,7 @@ export interface WireFeedbackList {
 interface ListFeedbacksDependencies<Principal> {
   store: SitepingStore;
   pipeline: Pipeline<Principal>;
+  media: ResolvedMedia | null;
 }
 
 /** Only the query parameters the endpoint understands, as raw strings. */
@@ -36,7 +38,7 @@ function readListQuery(request: Request): Record<string, string> {
 }
 
 /** `GET` — a paginated, filtered page of a project's feedbacks. */
-export function listFeedbacksOperation<Principal>({ store, pipeline }: ListFeedbacksDependencies<Principal>) {
+export function listFeedbacksOperation<Principal>({ store, pipeline, media }: ListFeedbacksDependencies<Principal>) {
   return async (request: Request): Promise<Response> => {
     const entry = await pipeline.enter(request, "GET");
     if (!entry.ok) return entry.response;
@@ -53,9 +55,11 @@ export function listFeedbacksOperation<Principal>({ store, pipeline }: ListFeedb
       // GET can be public (no apiKey, or "GET" in publicEndpoints for widget
       // hosts) — the scope redacts author emails unless the requester may read them.
       const page = await store.getFeedbacks(query.value);
-      const [feedbacks, canDeleteAll] = await Promise.all([
+      const [feedbacks, canDeleteAll, canAttach] = await Promise.all([
         Promise.all(page.feedbacks.map((feedback) => pipeline.present(scope, feedback))),
         pipeline.may(scope, "DELETE", { action: "deleteAll", projectName }),
+        // Not advertised while the database lacks the columns: clients offer no Attach button.
+        media ? attachmentsReady(store) : false,
       ]);
       return pipeline.json(
         scope,
@@ -69,6 +73,8 @@ export function listFeedbacksOperation<Principal>({ store, pipeline }: ListFeedb
           capabilities: {
             comments: store.addComment !== undefined,
             deleteComments: store.deleteComment !== undefined,
+            // And their attach button, unless the media route takes uploads.
+            attachments: canAttach ? attachmentCapabilities(media) : null,
           },
           // And the actions this requester would be refused.
           permissions: { canDeleteAll },

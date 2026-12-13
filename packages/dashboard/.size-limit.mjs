@@ -12,13 +12,17 @@ export default [
   {
     name: "ESM first load (index.js + static chunks)",
     path: firstLoad(dir, "dist/index.js"),
-    limit: "23 KB",
+    // 22.9 → 27.3 kB with attachments: the reply box's picker, the gallery with its
+    // video fallback and their CSS (the upload transport and the image re-encoder load
+    // with the first upload).
+    limit: "28.5 KB",
     gzip: true,
   },
   {
     name: "Locale dictionaries, all eight summed (lazy)",
     path: lazyLoad(dir, "dist/index.js", /^(de|es|fr|it|ja|ko|pt|ru)-/),
-    limit: "12 KB",
+    // 10.6 → 13.2 kB: 18 attachment strings per locale.
+    limit: "14.5 KB",
     gzip: true,
   },
 ];

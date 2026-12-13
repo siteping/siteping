@@ -12,31 +12,41 @@ export default [
   {
     name: "ESM first load (index.js + static chunks)",
     path: firstLoad(dir, "dist/index.js"),
-    limit: "52 KB",
+    // 51.5 → 53.5 kB with attachments: the feedback form's wiring, the upload hook, the English strings.
+    // The tray, the gallery and the helpers they share load with the panel or the first picked file.
+    limit: "54.5 KB",
     gzip: true,
   },
   {
     name: "React entry first load (react.js + static imports)",
     path: firstLoad(dir, "dist/react.js"),
-    limit: "53 KB",
+    // 52.1 → 54.1 kB with attachments, as the ESM entry.
+    limit: "55.5 KB",
     gzip: true,
   },
   {
     name: "Panel, on first open (lazy)",
     path: lazyLoad(dir, "dist/index.js", /^panel-/),
-    limit: "22 KB",
+    // 20.9 → 26.1 kB: the reply box's attachment tray, the gallery and its CSS, the image re-encoder;
+    // → 27.5 kB with the Record button, a keyboard-reachable retry and numbered names.
+    limit: "29 KB",
     gzip: true,
   },
   {
     name: "Locale dictionaries, all eight summed (lazy)",
     path: lazyLoad(dir, "dist/index.js", /^(de|es|fr|it|ja|ko|pt|ru)-/),
-    limit: "17 KB",
+    // 17.0 → 19.0 kB: 14 attachment strings per locale; → 20.3 kB with the
+    // video fallback's and the Record button's 9.
+    limit: "21.5 KB",
     gzip: true,
   },
   {
     name: "IIFE script bundle (index.global.js)",
     path: "dist/index.global.js",
-    limit: "146 KB",
+    // 145.8 → 152.7 kB with attachments (the tray, the gallery, the image re-encoder);
+    // → 155.1 kB with the video fallback and location stripping (lazy chunks, inlined here);
+    // → 158.1 kB with direct uploads and the screen recorder.
+    limit: "159.5 KB",
     gzip: true,
   },
 ];

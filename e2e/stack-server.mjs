@@ -14,6 +14,12 @@
  *   /               → a page running the widget in HTTP mode against it.
  *   /inbox          → `<SitepingInbox />` (dashboard) against the same API,
  *                     bundled with esbuild at startup.
+ *   /api/siteping-direct → the same store, its attachments sent by the
+ *                     browser straight to a fake S3 bucket on :3997
+ *                     (`directUpload`, see fake-bucket.mjs)
+ *   /api/siteping/media/<key> → attachments uploaded through /api/siteping,
+ *                     kept in memory (`createMediaStorage`), served with
+ *                     byte ranges (`createMediaServeHandler`).
  *   /__e2e/webhook  → generic-webhook receiver; GET /__e2e/webhooks lists
  *                     what it received, for assertions.
  *
@@ -22,13 +28,14 @@
  * and specs can run in parallel against the shared store.
  *
  * Requires `bun run build` (widget, dashboard, adapter-prisma and the
- * @siteping/server it imports, adapter-memory).
+ * @siteping/server it imports, adapter-memory, screenshot-storage).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { startFakeBucket } from "./fake-bucket.mjs";
 import { scriptSafeJson } from "./script-safe-json.mjs";
 
 const PORT = 3998;
@@ -40,9 +47,16 @@ const pkg = (name) => join(root, "packages", name);
 // its own dependencies (zod, react, esbuild) from the package that owns them.
 const { createSitepingHandler } = await import(pathToFileURL(join(pkg("adapter-prisma"), "dist/index.js")).href);
 const { MemoryStore } = await import(pathToFileURL(join(pkg("adapter-memory"), "dist/index.js")).href);
+const { createMediaServeHandler, createMediaStorage } = await import(
+  pathToFileURL(join(pkg("screenshot-storage"), "dist/index.js")).href
+);
+const { createMemoryObjectStore } = await import(pathToFileURL(join(pkg("screenshot-storage"), "dist/memory.js")).href);
+const { createS3ObjectStore } = await import(pathToFileURL(join(pkg("screenshot-storage"), "dist/s3.js")).href);
 const esbuild = createRequire(join(pkg("widget"), "package.json"))("esbuild");
 
 const store = new MemoryStore();
+const mediaObjects = createMemoryObjectStore({ publicBaseUrl: `${ORIGIN}/api/siteping/media` });
+const mediaServe = createMediaServeHandler(mediaObjects);
 /** Bodies received by the generic webhook, in arrival order. */
 const webhookLog = [];
 
@@ -52,6 +66,32 @@ const handler = createSitepingHandler({
   // so the dashboard (PATCH/DELETE) works without auth plumbing.
   requireAuthForDestructive: false,
   webhooks: [{ url: `${ORIGIN}/__e2e/webhook`, type: "generic" }],
+  // Images and videos on feedbacks and replies (attachments.spec.ts).
+  media: { storage: createMediaStorage(mediaObjects) },
+});
+
+// Attachments straight to a bucket on another origin: the browser PUTs each
+// file to a URL the handler signs, then the handler checks what arrived.
+const BUCKET_PORT = 3997;
+const bucketCredentials = { accessKeyId: "E2EKEYEXAMPLE", secretAccessKey: "e2e-secret-key-example" };
+const bucket = startFakeBucket({
+  port: BUCKET_PORT,
+  bucket: "media",
+  region: "auto",
+  ...bucketCredentials,
+  allowedOrigin: ORIGIN,
+  storageDir: pkg("screenshot-storage"),
+});
+const bucketObjects = createS3ObjectStore({
+  endpoint: bucket.origin,
+  bucket: "media",
+  publicBaseUrl: `${bucket.origin}/media`,
+  ...bucketCredentials,
+});
+const directHandler = createSitepingHandler({
+  store,
+  requireAuthForDestructive: false,
+  media: { storage: createMediaStorage(bucketObjects, { directUpload: true }) },
 });
 
 // A public site: visitors read and submit, only the key holder triages.
@@ -76,7 +116,7 @@ const inboxBundle = (
             endpoint: params.get("endpoint") ?? "/api/siteping",
             projects: [params.get("project") ?? "e2e-stack"],
             apiKey: params.get("apiKey") ?? undefined,
-            locale: "en",
+            locale: params.get("locale") ?? "en",
             theme: params.get("theme") === "dark" ? "dark" : "light",
             // Replies need someone to post them as.
             ...(params.get("author") ? { author: { name: params.get("author") } } : {}),
@@ -105,6 +145,8 @@ function widgetPage(params) {
     identity: { name: "E2E Tester", email: "e2e@example.com" },
     // Accessibility checks run in both themes (a11y.spec.ts).
     ...(params.get("theme") === "dark" ? { theme: "dark" } : {}),
+    // Layouts are checked in every locale (attachments.spec.ts).
+    ...(params.get("locale") ? { locale: params.get("locale") } : {}),
     ...(diag ? { captureDiagnostics: { maxConsoleEntries: diag, maxNetworkEntries: diag } } : {}),
   };
   return `<!DOCTYPE html>
@@ -168,6 +210,8 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === "/api/siteping") return await callHandler(handler, req, res, url);
     if (url.pathname === "/api/siteping-keyed") return await callHandler(keyedHandler, req, res, url);
+    if (url.pathname === "/api/siteping-direct") return await callHandler(directHandler, req, res, url);
+    if (url.pathname.startsWith("/api/siteping/media/")) return await callHandler(mediaServe, req, res, url);
 
     if (url.pathname === "/__e2e/webhook" && req.method === "POST") {
       webhookLog.push(JSON.parse((await readBody(req)).toString("utf-8")));
