@@ -13,16 +13,25 @@ Two paths: the **full setup** (Next.js + Prisma — the production shape) or the
 npm i @siteping/widget @siteping/adapter-prisma
 ```
 
-You'll need Prisma already set up, plus a client singleton at `@/lib/prisma`. If you don't have one:
+You'll need Prisma already set up, plus a client singleton at `@/lib/prisma`. Prisma 7 only connects through a driver adapter, so if you don't have one, install the adapter for your database (`@prisma/adapter-pg` for PostgreSQL) and create it:
+
+```bash
+npm i @prisma/adapter-pg
+```
 
 ```ts
 // src/lib/prisma.ts
-import { PrismaClient } from "@prisma/client";
+import { PrismaPg } from "@prisma/adapter-pg";
+import { PrismaClient } from "../../generated/prisma/client"; // your generator's output
 
 const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
-export const prisma = globalForPrisma.prisma ?? new PrismaClient();
+export const prisma =
+  globalForPrisma.prisma ??
+  new PrismaClient({ adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }) });
 if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = prisma;
 ```
+
+The import follows the `output` of the `prisma-client` generator that `prisma init` writes; with the older `prisma-client-js` generator, import from `@prisma/client`. MySQL and SQLite have their own adapters, listed in [Prisma's database drivers guide](https://www.prisma.io/docs/orm/v7/core-concepts/supported-databases/database-drivers). On Prisma 5 or 6, `new PrismaClient()` needs no adapter.
 
 ### 2. Scaffold
 
