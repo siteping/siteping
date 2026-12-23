@@ -477,6 +477,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
           getScope,
           scopeAnnotationsByUrl,
           showClosedMarkers,
+          deepLinkParam: deepLinkOpts.enabled ? deepLinkOpts.param : undefined,
           defaultPanelScope: config.defaultPanelScope,
           panelActions: config.panelActions,
           ownFeedback: own,

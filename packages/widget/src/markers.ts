@@ -7,6 +7,7 @@ import {
 } from "@siteping/core";
 import { EASE_OUT, Z_INDEX_MAX } from "./constants.js";
 import { type ResolvedAnnotation, resolveAnnotation } from "./dom/resolver.js";
+import { scrollRectIntoView } from "./dom/scroll-into-view.js";
 import { classifyVisibility, isVisibilityHidden } from "./dom/visibility.js";
 import { el, focusRing, setText } from "./dom-utils.js";
 import type { EventBus, WidgetEvents } from "./events.js";
@@ -957,15 +958,35 @@ export class MarkerManager {
    * annotation time. That keeps the focus correct after layout changes
    * (responsive breakpoints, lazy-loaded content) because the marker has
    * already been re-positioned to track the live anchor.
+   *
+   * The marker layer hangs off `<body>`, so it can only scroll the document:
+   * when the anchor sits in an inner scroll container (app shells), the
+   * anchor's own scrollers are driven instead.
    */
   focusFeedback(feedbackId: string): boolean {
     const entry = this.entries.find((e) => e.feedback.id === feedbackId);
-    const markerEl = entry?.elements.find(isShown);
+    const index = entry ? entry.elements.findIndex(isShown) : -1;
+    const markerEl = entry?.elements[index];
     if (!entry || !markerEl) return false;
-    markerEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+    if (!this.scrollAnchorIntoView(entry.feedback.annotations.slice(index, index + 1))) {
+      markerEl.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+    }
     this.pinHighlight(entry.feedback);
     this.highlight(feedbackId);
     return true;
+  }
+
+  /**
+   * Centre the first annotation that has a box on the page (the one the pin
+   * or highlight sits on) in its anchor's inner scrollers; `false` when that
+   * anchor has none, or no annotation resolves.
+   */
+  private scrollAnchorIntoView(annotations: FeedbackResponse["annotations"]): boolean {
+    for (const annotation of annotations) {
+      const resolved = resolveAnnotation(toAnchorData(annotation), toRectData(annotation));
+      if (resolved && isPinnable(resolved)) return scrollRectIntoView(resolved.element, resolved.rect);
+    }
+    return false;
   }
 
   /**
@@ -990,7 +1011,9 @@ export class MarkerManager {
     this.pinHighlight(feedback);
     const highlight = this.highlightElements[0];
     if (this.container.style.display === "none" || !highlight) return false;
-    highlight.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+    if (!this.scrollAnchorIntoView(feedback.annotations)) {
+      highlight.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "center" });
+    }
     return true;
   }
 
