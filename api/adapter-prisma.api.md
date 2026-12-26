@@ -78,6 +78,7 @@ export interface FeedbackPayload {
     message: string;
     projectName: string;
     screenshotDataUrl?: null | string | undefined;
+    screenshotEngine?: null | string | undefined;
     screenshotRegion?: ScreenshotRegion | null | undefined;
     type: FeedbackType;
     url: string;

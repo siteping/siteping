@@ -42,7 +42,8 @@
     },
     "packages/widget": {
       "entry": ["__tests__/**/*.{test,test-d}.{ts,tsx}"],
-      "project": ["src/**", "__tests__/**"]
+      "project": ["src/**", "__tests__/**"],
+      "ignoreDependencies": ["html2canvas-pro"]
     },
     "apps/demo": {}
   }

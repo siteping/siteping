@@ -1,9 +1,9 @@
 ---
 title: Captures d'écran
-description: Capturer la zone annotée en image — avec masquage des données sensibles et métadonnées de région.
+description: Joindre une image à chaque feedback, rendue à partir de la page ou capturée depuis l'onglet — avec masquage des données sensibles et métadonnées de région.
 ---
 
-Avec `enableScreenshot: true`, le widget capture un JPEG de la zone autour de chaque annotation au moment où le client clique sur Envoyer. Votre vue de tri montre alors exactement ce qu'il voyait — y compris les états transitoires (menu déroulant ouvert, styles de survol) qu'une visite ultérieure ne pourrait pas reproduire.
+Avec `enableScreenshot: true`, le widget joint une image de la zone autour de chaque annotation au moment où le client clique sur Envoyer. Votre vue de tri montre alors exactement ce qu'il voyait — y compris les états transitoires (menu déroulant ouvert, styles de survol) qu'une visite ultérieure ne pourrait pas reproduire.
 
 ```ts
 initSiteping({
@@ -13,16 +13,103 @@ initSiteping({
 });
 ```
 
+## Moteurs de capture
+
+`screenshotEngine` est ce qui prend l'image : un moteur intégré, désigné par son nom avec des [options](#options-des-moteurs) facultatives, ou [votre propre moteur](#votre-propre-moteur). Passez-en un seul, ou une liste dans l'ordre d'essai :
+
+```ts
+initSiteping({
+  endpoint: "/api/siteping",
+  projectName: "mon-projet",
+  enableScreenshot: true,
+  screenshotEngine: [{ engine: "tabcapture" }, { engine: "html2canvas", options: { maxWidth: 1600 } }],
+});
+```
+
+| Moteur | L'image | Le client voit | Fonctionne dans |
+|---|---|---|---|
+| `"tabcapture"` | la zone autour de l'annotation, exactement comme affichée | la demande de partage d'onglet du navigateur, à chaque feedback | Chrome, Edge et Opera sur ordinateur, en HTTPS ou sur `localhost` |
+| `"html2canvas"` | la zone autour de l'annotation, reconstruite à partir du DOM ([limites](/fr/docs/known-limitations#captures-décran)) | rien | tous les navigateurs |
+
+La valeur par défaut est `{ engine: "html2canvas" }`. `screenshotEngine` est sans effet sans `enableScreenshot: true`. Un moteur inconnu est ignoré avec un avertissement dans la console.
+
+Le moteur suivant est essayé quand un moteur n'est pas disponible, échoue, ne donne rien, ou est **refusé par le client** dans la demande du navigateur.
+
+> Avec `tabcapture` puis `html2canvas`, un client qui refuse de partager l'onglet envoie quand même une image, reconstruite à partir de la page. Indiquez `tabcapture` seul si aucune image ne doit partir sans son accord.
+
+### Options des moteurs
+
+`options` règle un moteur intégré, et peut être omis. TypeScript les vérifie d'après le nom du moteur.
+
+| Moteur | Option | Par défaut | |
+|---|---|---|---|
+| `"html2canvas"` | `quality` | `0.85` | Qualité JPEG, de 0 à 1 |
+| `"html2canvas"` | `maxWidth` | `1200` | Une image plus large est réduite à ce nombre de pixels |
+
+`"tabcapture"` n'a pas d'options.
+
+### Votre propre moteur
+
+Passez un objet avec une fonction `onScreenshot` pour prendre l'image vous-même, ici avec une bibliothèque de rendu :
+
+```ts
+import { toJpeg } from "html-to-image";
+
+initSiteping({
+  endpoint: "/api/siteping",
+  projectName: "mon-projet",
+  enableScreenshot: true,
+  screenshotEngine: [
+    {
+      onScreenshot: async ({ ignoreElement }) => ({
+        dataUrl: await toJpeg(document.body, { quality: 0.8, filter: (node) => !ignoreElement(node) }),
+        engine: "html-to-image",
+      }),
+    },
+    { engine: "html2canvas" },
+  ],
+});
+```
+
+Elle reçoit :
+
+- `rect` : la zone annotée (`x`, `y`, `width`, `height`), en pixels CSS depuis le coin supérieur gauche de la fenêtre d'affichage.
+- `ignoreElement(node)` : `true` pour le widget lui-même et pour les [éléments masqués](#masquer-les-données-sensibles). **C'est à votre moteur de les exclure** : le widget ne peut pas vérifier l'image.
+- `isWidgetElement(node)` : `true` pour le widget seulement, pour un moteur qui traite différemment le widget et les éléments masqués.
+
+Elle renvoie, directement ou par une promesse :
+
+- `dataUrl` : une URL `data:` en base64 d'une image JPEG, PNG ou WebP, de 1 500 000 caractères au plus. Pour toute autre valeur, le moteur suivant est essayé, avec un avertissement dans la console.
+- `region`, facultatif : la place de la zone annotée dans l'image, en fractions `xPct`, `yPct`, `wPct` et `hPct` de 0 à 1. Sans elle, les dashboards affichent l'image sans rectangle.
+- `engine` : un nom pour votre moteur, de 1 à 100 caractères, par exemple `"html-to-image"`.
+
+Renvoyez `null` pour passer au moteur suivant ; une erreur a le même effet. Le feedback attend votre fonction, sans limite de temps : assurez-vous qu'elle se termine toujours. En première position, elle s'exécute dans le clic sur Envoyer, et peut donc ouvrir une demande du navigateur qui en exige un.
+
+Avec `useSiteping`, c'est la fonction du dernier rendu qui est utilisée.
+
 ## Ce qui est capturé
+
+Avec `html2canvas` :
 
 - Le rectangle dessiné **plus une marge de contexte généreuse** (jusqu'à ~280 px horizontalement, ~220 px verticalement), pour que la capture soit lisible et pas réduite à un timbre-poste.
 - Rendu au ratio de pixels de l'appareil, encodé en JPEG (qualité 0,85), réduit au-delà de 1200 pixels de large en sortie — sur un écran 2×, cela correspond à environ 600 pixels CSS de largeur de page.
+
+Avec `tabcapture` :
+
+- La même zone qu'avec `html2canvas`, à la résolution de l'écran, réduite seulement si l'image dépasse le plafond de 1,5 Mo. Ce qui se trouve hors de la fenêtre manque dans l'image, et il n'y a pas d'image si l'annotation elle-même en est sortie par défilement.
+- Le widget se masque le temps de la prise de vue, et arrête le partage aussitôt après.
+- Le navigateur propose l'onglet courant, mais le client peut choisir un autre onglet, une fenêtre ou tout l'écran. Un autre onglet donne la même zone de cet onglet. Une fenêtre ou un écran ne donne pas d'image, car la place de l'annotation y est inconnue : le moteur suivant est essayé.
+- Les navigateurs qui ne proposent pas l'onglet courant, comme Firefox et Safari, n'affichent aucune demande et passent directement au moteur suivant. Ajoutez `html2canvas` après `tabcapture` pour y avoir une image.
+
+Avec les deux :
+
 - Une `screenshotRegion` — la position de l'annotation dans l'image, exprimée en fractions — voyage avec elle, pour que les dashboards puissent redessiner le rectangle par-dessus la capture.
+- Un `screenshotEngine` voyage aussi avec elle : le moteur qui a pris l'image, `"html2canvas"`, `"tabcapture"` ou le nom que donne votre propre moteur. Il est dans la requête que le widget envoie ; le serveur ne l'enregistre pas.
 - Capturée **une seule fois** par envoi, et réutilisée à chaque réessai.
 
 ## Masquer les données sensibles
 
-Ajoutez `data-siteping-ignore="true"` à tout élément qui ne doit jamais apparaître dans une capture. L'élément et tous ses descendants sont retirés du rendu :
+Ajoutez `data-siteping-ignore="true"` à tout élément qui ne doit jamais apparaître dans une capture. L'élément et tous ses descendants sont exclus de l'image par les moteurs intégrés :
 
 ```html
 <div data-siteping-ignore="true">
@@ -32,11 +119,13 @@ Ajoutez `data-siteping-ignore="true"` à tout élément qui ne doit jamais appar
 
 La valeur doit être exactement `"true"` — l'attribut nu ou `"false"` ne masque rien. L'interface du widget elle-même s'exclut de la même façon, donc les captures ne contiennent jamais l'habillage SitePing.
 
+Avec `tabcapture`, les éléments masqués disparaissent de la page le temps de la prise de vue, et l'image montre ce qui se trouve derrière. Rien ne peut être masqué dans un autre onglet qu'il choisirait de partager.
+
 > Masquer un élément désactive aussi le [commentaire au clic droit](/fr/docs/widget/right-click) dessus — le widget traite `data-siteping-ignore` comme un « ne pas y toucher ». Son texte n'est pas non plus enregistré avec une annotation : ni quand l'annotation porte sur l'élément masqué ou sur son contenu, ni dans l'extrait de texte d'un élément qui le contient, ni comme contexte d'un élément voisin.
 
 ## L'échec est toujours sans danger
 
-La capture est volontairement « au mieux » : si le moteur de rendu ne se charge pas ou si la capture lève une erreur, le feedback **est quand même envoyé** — simplement sans image. Un problème de capture ne fait jamais perdre le commentaire d'un client.
+La capture est volontairement « au mieux » : si tous les moteurs échouent, le feedback **est quand même envoyé** — simplement sans image. Un problème de capture ne fait jamais perdre le commentaire d'un client.
 
 ## Où va l'image
 

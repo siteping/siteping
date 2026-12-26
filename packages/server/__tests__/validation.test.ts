@@ -243,6 +243,13 @@ describe("feedbackCreateSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("accepts any engine name up to 100 characters", () => {
+    const accepts = (screenshotEngine: unknown) =>
+      feedbackCreateSchema.safeParse({ ...validPayload, screenshotEngine }).success;
+    for (const ok of ["html2canvas", "tabcapture", "x".repeat(100), null, undefined]) expect(accepts(ok)).toBe(true);
+    for (const bad of ["", "x".repeat(101), 1]) expect(accepts(bad)).toBe(false);
+  });
+
   describe("screenshotRegion", () => {
     const validRegion = { xPct: 0.25, yPct: 0.4, wPct: 0.3, hPct: 0.1 };
 

@@ -82,6 +82,8 @@ window.__siteping = SitePing.initSiteping({
   endpoint: "/api/siteping",
   projectName: params.get("project") || "e2e-embed",
   forceShow: params.get("forceShow") === "1",
+  enableScreenshot: params.has("screenshot"),
+  screenshotEngine: params.get("screenshot")?.split(",").map((engine) => ({ engine })),
   onSkip: (reason) => {
     window.__skip = reason;
   },
@@ -410,15 +412,18 @@ const server = createServer((req, res) => {
         '<script src="/widget.global.js"></script>\n  <script>\n    const instance = SitePing.initSiteping({',
       );
     }
-    // ?screenshot=1 turns on the screenshot capture (html2canvas-pro).
-    if (url.searchParams.get("screenshot") === "1") {
+    // ?screenshot=1 turns on the screenshot capture (html2canvas-pro);
+    // ?screenshot=tabcapture,html2canvas lists the engines to try.
+    const screenshot = url.searchParams.get("screenshot");
+    if (screenshot) {
       const anchor = "      accentColor: '#6366f1',\n";
       if (!html.includes(anchor)) {
         res.writeHead(500, { "Content-Type": "text/plain" });
-        res.end("screenshot=1: failed to enable screenshots in the page template");
+        res.end("screenshot: failed to enable screenshots in the page template");
         return;
       }
-      html = html.replace(anchor, `${anchor}      enableScreenshot: true,\n`);
+      const engines = screenshot === "1" ? "" : `, screenshotEngine: ${scriptSafeJson(screenshot.split(",").map((engine) => ({ engine })))}`;
+      html = html.replace(anchor, () => `${anchor}      enableScreenshot: true${engines},\n`);
     }
     // ?smooth=1 makes the page scroll smoothly, like siteping.dev, and paints
     // the tall section green so a capture can tell it from the top of the

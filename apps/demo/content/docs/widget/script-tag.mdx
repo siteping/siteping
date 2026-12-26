@@ -95,4 +95,4 @@ The widget runs under a strict policy — no `'unsafe-inline'`, no `'unsafe-eval
 
 Styles need nothing: the widget styles its Shadow DOM through a constructable stylesheet and its other elements through the CSSOM, which `style-src` doesn't restrict.
 
-With `enableScreenshot`, the capture engine renders a copy of the page. Safari draws that copy blank unless `style-src` allows `'unsafe-inline'`; Chrome and Firefox capture without it. Without `data:` in `img-src`, the engine's start-up check logs a violation, which is harmless.
+With `enableScreenshot`, the default engine (`html2canvas`) draws a copy of the page. Safari draws that copy blank unless `style-src` allows `'unsafe-inline'`; Chrome and Firefox capture without it. Without `data:` in `img-src`, the engine's start-up check logs a violation, which is harmless. The [`tabcapture` engine](/docs/widget/screenshots#screenshot-engines) needs nothing from the policy.

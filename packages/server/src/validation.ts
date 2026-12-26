@@ -163,6 +163,9 @@ export const feedbackCreateSchema = z.object({
   // accepted so legacy clients (and captures without a screenshot) keep
   // working unchanged.
   screenshotRegion: screenshotRegionSchema.nullable().optional(),
+  // The engine that took the screenshot. Any name: hosts can bring their own
+  // engine. Not stored.
+  screenshotEngine: z.string().min(1).max(100).nullable().optional(),
   // Optional console + failed-network snapshot. The widget only attaches
   // this when `captureDiagnostics` is enabled; null + omitted are both
   // accepted so existing clients keep working unchanged.

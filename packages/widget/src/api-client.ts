@@ -358,9 +358,14 @@ function hasScreenshot(entry: RetryEntry): boolean {
   return entry.payload.screenshotDataUrl != null;
 }
 
-/** Replay copy without the screenshot; its region is meaningless without the image. */
+/** Replay copy without the screenshot; its region and engine are meaningless without the image. */
 function withoutScreenshot(entry: RetryEntry): RetryEntry {
-  const { screenshotDataUrl: _screenshotDataUrl, screenshotRegion: _screenshotRegion, ...payload } = entry.payload;
+  const {
+    screenshotDataUrl: _screenshotDataUrl,
+    screenshotRegion: _screenshotRegion,
+    screenshotEngine: _screenshotEngine,
+    ...payload
+  } = entry.payload;
   return { endpoint: entry.endpoint, payload };
 }
 
@@ -530,10 +535,15 @@ export class ApiClient implements WidgetClient {
     const label = "Failed to send feedback";
     // Only put `screenshotRegion` on the wire when a region was actually
     // captured — servers that predate the field would otherwise reject an
-    // explicit `screenshotRegion: null` on every legacy capture.
-    const { screenshotRegion, ...rest } = payload;
+    // explicit `screenshotRegion: null` on every legacy capture. Likewise
+    // `screenshotEngine`, which means nothing without an image.
+    const { screenshotRegion, screenshotEngine, ...rest } = payload;
     const wire = { ...rest, annotations: rest.annotations.map(clipRectToAnchor) };
-    const body: FeedbackPayload = screenshotRegion ? { ...wire, screenshotRegion } : wire;
+    const body: FeedbackPayload = {
+      ...wire,
+      ...(screenshotRegion && { screenshotRegion }),
+      ...(screenshotEngine && { screenshotEngine }),
+    };
     try {
       const created = await resilientFetch(
         this.endpoint,

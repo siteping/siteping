@@ -17,11 +17,13 @@ Pour relire ce qu'affiche une frame, chargez aussi le widget dans la page encadr
 
 ## Captures d'écran
 
-Avec [`enableScreenshot`](/fr/docs/widget/screenshots), l'image est reconstruite à partir du DOM et des styles calculés par [html2canvas-pro](https://github.com/yorickshan/html2canvas-pro), pas prise à l'écran. Ce qu'il ne sait pas redessiner manque ou est approximé :
+Avec [`enableScreenshot`](/fr/docs/widget/screenshots) et son [moteur](/fr/docs/widget/screenshots#moteurs-de-capture) par défaut, `html2canvas`, l'image est reconstruite à partir du DOM et des styles calculés par [html2canvas-pro](https://github.com/yorickshan/html2canvas-pro), pas prise à l'écran. Ce qu'il ne sait pas redessiner manque ou est approximé :
 
 - **Les images d'une autre origine** ne sont dessinées que si leur serveur envoie des en-têtes CORS (`Access-Control-Allow-Origin`) ; sinon elles sont absentes de l'image. Les images de même origine et les images `data:` sont dessinées.
 - **Les iframes d'une autre origine** ressortent vides ([voir plus haut](#iframes)).
 - **Certaines propriétés CSS** qu'html2canvas-pro [liste comme non prises en charge ou limitées](https://yorickshan.github.io/html2canvas-pro/features.html) : les transformations 3D (`perspective`, `preserve-3d`), `background-attachment: fixed`, une partie du masquage (`mask-mode: luminance`, `mask-composite`), les chaînes `backdrop-filter` qu'il ne sait pas exprimer, `::first-line`, `::first-letter` et `::selection`.
+
+Le moteur `tabcapture` n'a aucune de ces limites : il photographie l'onglet tel qu'affiché. Il demande au client de partager l'onglet à chaque feedback, et seuls Chrome, Edge et Opera sur ordinateur le prennent en charge.
 
 Une capture qui échoue complètement ne bloque jamais le feedback : il part sans image. Les éléments marqués `data-siteping-ignore="true"` sont exclus volontairement ([masquage des données sensibles](/fr/docs/widget/screenshots#masquer-les-données-sensibles)).
 

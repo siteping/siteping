@@ -81,6 +81,8 @@
     "@siteping/adapter-localstorage": "workspace:*",
     "@siteping/adapter-memory": "workspace:*",
     "@siteping/core": "workspace:*",
+    "@siteping/screenshot-html2canvas": "workspace:*",
+    "@siteping/screenshot-tabcapture": "workspace:*",
     "@size-limit/file": "^14.3.0",
     "@testing-library/react": "^16.3.3",
     "@types/react": "^19.3.0",

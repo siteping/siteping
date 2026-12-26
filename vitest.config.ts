@@ -16,7 +16,7 @@ export default defineConfig({
     // (the widget's bulk-action test runs over real stores, adapter-prisma
     // delegates to @siteping/server and stores screenshots through
     // @siteping/screenshot-storage, adapter-drizzle mounts its store behind
-    // the server) resolve it to source like `@siteping/core`, so they need no
+    // the server, the widget loads its screenshot engines) resolve it to source like `@siteping/core`, so they need no
     // prior build and never run a stale copy of the engine after a core edit.
     // A subpath entry comes before its package: the first matching prefix wins.
     alias: {
@@ -24,6 +24,8 @@ export default defineConfig({
       "@siteping/adapter-memory": source("adapter-memory"),
       "@siteping/screenshot-storage/memory": source("screenshot-storage", "backends/memory"),
       "@siteping/screenshot-storage": source("screenshot-storage"),
+      "@siteping/screenshot-html2canvas": source("screenshot-html2canvas"),
+      "@siteping/screenshot-tabcapture": source("screenshot-tabcapture"),
       "@siteping/server": source("server"),
     },
   },
@@ -63,9 +65,9 @@ export default defineConfig({
         // html2canvas-pro wrapper — the success/downscale paths require a real
         // browser canvas (jsdom can't drive `getContext('2d').drawImage` or
         // `toDataURL` for image data). Failure-path test lives in
-        // `__tests__/widget/screenshot.test.ts`; the happy path is covered
+        // `packages/screenshot-html2canvas/__tests__/capture.test.ts`; the happy path is covered
         // by E2E and manual smoke tests.
-        "**/widget/src/screenshot.ts",
+        "**/screenshot-html2canvas/src/capture.ts",
       ],
       thresholds: {
         lines: 95,

@@ -10,7 +10,8 @@ vi.mock("html2canvas-pro", () => ({
   default: mockHtml2Canvas,
 }));
 
-const { _resetScreenshotCacheForTests, captureAnnotatedScreenshot } = await import("../../src/screenshot.js");
+const { _resetScreenshotCacheForTests, captureAnnotatedScreenshot } = await import("../src/capture.js");
+const { createHtml2CanvasEngine } = await import("../src/index.js");
 
 // ---------------------------------------------------------------------------
 // Environment helpers — jsdom has no layout, so document bounds and scroll
@@ -150,6 +151,7 @@ describe("captureAnnotatedScreenshot — capture rect and region", () => {
       dataUrl: "data:image/jpeg;base64,STUB",
       // 60/220 = 0.2727…, 100/220 = 0.4545…
       region: { xPct: 0.2727, yPct: 0.2727, wPct: 0.4545, hPct: 0.4545 },
+      engine: "html2canvas",
     });
   });
 
@@ -311,5 +313,29 @@ describe("captureAnnotatedScreenshot — onclone settles the clone's scroll", ()
       expect(element.style.getPropertyValue("scroll-behavior")).toBe("auto");
       expect(element.style.getPropertyPriority("scroll-behavior")).toBe("important");
     }
+  });
+});
+
+describe("createHtml2CanvasEngine", () => {
+  const context = {
+    rect: new DOMRect(500, 500, 100, 100),
+    ignoreElement: () => false,
+    isWidgetElement: () => false,
+  };
+
+  it("renders the annotated area", async () => {
+    expect(await createHtml2CanvasEngine().onScreenshot(context)).toEqual({
+      dataUrl: "data:image/jpeg;base64,STUB",
+      region: { xPct: 0.2727, yPct: 0.2727, wPct: 0.4545, hPct: 0.4545 },
+      engine: "html2canvas",
+    });
+    expect(lastCaptureOptions()).toMatchObject({ x: 440, y: 440, width: 220, height: 220 });
+  });
+
+  it("applies the quality", async () => {
+    const toDataURL = vi.fn().mockReturnValue("data:image/jpeg;base64,STUB");
+    mockHtml2Canvas.mockResolvedValue({ ...stubCanvas(), toDataURL });
+    await createHtml2CanvasEngine({ quality: 0.5 }).onScreenshot(context);
+    expect(toDataURL).toHaveBeenCalledExactlyOnceWith("image/jpeg", 0.5);
   });
 });

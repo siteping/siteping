@@ -172,6 +172,92 @@ export type SitepingHeadersOption =
   | Record<string, string>
   | (() => Record<string, string> | Promise<Record<string, string>>);
 
+/** Options of the `"html2canvas"` screenshot engine. */
+export interface Html2CanvasEngineOptions {
+  /** JPEG quality 0..1 (default 0.85). */
+  quality?: number | undefined;
+  /** Max output width in image pixels (default 1200). Wider canvases are downscaled. */
+  maxWidth?: number | undefined;
+}
+
+/**
+ * The built-in screenshot engines, with the options each takes. The widget
+ * loads one on first use.
+ */
+export interface ScreenshotEngineOptions {
+  /**
+   * The area around the annotation as the visitor sees it. The browser asks
+   * them, on each feedback, to share the tab. Chrome, Edge and Opera on a
+   * computer only: elsewhere the next engine is used, without a prompt. No options.
+   */
+  tabcapture: Record<string, never>;
+  /**
+   * The area around the annotation, rebuilt from the DOM by html2canvas-pro. No
+   * prompt, in every browser, but some content can't be redrawn.
+   */
+  html2canvas: Html2CanvasEngineOptions;
+}
+
+export type ScreenshotEngineName = keyof ScreenshotEngineOptions;
+
+/** A built-in screenshot engine, with the options that its name allows. */
+export type BuiltInScreenshotEngine<Name extends ScreenshotEngineName = ScreenshotEngineName> = {
+  [N in Name]: { readonly engine: N; readonly options?: ScreenshotEngineOptions[N] | undefined };
+}[Name];
+
+/** What a {@link CustomScreenshotEngine} is given to take its image. */
+export interface ScreenshotContext {
+  /** The annotated area, in CSS pixels from the top left corner of the viewport. */
+  readonly rect: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
+  /**
+   * True for what the image must not show: the widget itself, and the elements
+   * masked with `data-siteping-ignore="true"`, descendants included. Takes any
+   * DOM node, so it fits the filter option of DOM rendering libraries. The
+   * widget can't check the image: leaving these elements out is up to the
+   * engine.
+   */
+  readonly ignoreElement: (node: object) => boolean;
+  /**
+   * True for the widget's own elements only, not for what the page masks. For
+   * an engine that treats the two differently, such as one that hides the
+   * widget for the time of the picture.
+   */
+  readonly isWidgetElement: (node: object) => boolean;
+}
+
+/** The image taken by a {@link CustomScreenshotEngine}. */
+export interface ScreenshotResult {
+  /** `data:image/jpeg;base64,…` (or `png`, `webp`), at most 1,500,000 characters. */
+  dataUrl: string;
+  /** Where the annotated area sits in the image. Leave it out when unknown. */
+  region?: ScreenshotRegion | null | undefined;
+  /**
+   * The engine that took the image, 1 to 100 characters: `"html2canvas"`,
+   * `"tabcapture"`, or a name you choose for your own. Sent with the feedback
+   * as `screenshotEngine`.
+   */
+  engine: string;
+}
+
+/** A screenshot engine of your own, for `screenshotEngine`. */
+export interface CustomScreenshotEngine {
+  /**
+   * Called when the visitor clicks Send; the feedback waits for it, so it must
+   * always settle. Resolve `null`, or reject, to leave the image to the next
+   * engine. An image the server would refuse (format, length) counts as a
+   * failure too.
+   *
+   * As the first engine it is called right within the click, so it may open a
+   * browser prompt that needs one.
+   */
+  onScreenshot: (
+    context: ScreenshotContext,
+  ) => ScreenshotResult | null | undefined | Promise<ScreenshotResult | null | undefined>;
+}
+
+/** What `screenshotEngine` takes: a built-in engine, or your own. */
+export type ScreenshotEngine = BuiltInScreenshotEngine | CustomScreenshotEngine;
+
 /**
  * Options shared by both widget modes (HTTP and direct store).
  *
@@ -268,25 +354,44 @@ export interface SitepingBaseConfig {
    */
   showClosedMarkers?: boolean | undefined;
   /**
-   * Capture a JPEG screenshot of the annotated area on submit. Defaults to
-   * `false` — opt-in because:
-   *
-   * - it adds runtime weight (~60 KB gzip dynamic chunk for html2canvas-pro,
-   *   loaded only on first capture),
-   * - it embeds page content in the feedback (privacy/GDPR consideration —
-   *   inform end users in your widget host UI when enabling).
-   *
-   * `html2canvas-pro` ships as a regular dependency of `@siteping/widget` so the
-   * dynamic import always resolves; you don't need to install anything extra.
+   * Attach a screenshot to each feedback on submit, taken by
+   * `screenshotEngine`. Defaults to `false` — opt-in because it embeds page
+   * content in the feedback (privacy/GDPR consideration: inform end users in
+   * your widget host UI when enabling).
    *
    * **Masking sensitive elements:** add `data-siteping-ignore="true"` to any
    * element you do NOT want captured (password fields, credit-card forms,
-   * API tokens shown in the UI, etc.). The capture predicate skips matching
-   * elements *and their descendants*. Do this BEFORE turning on screenshots
+   * API tokens shown in the UI, etc.). The built-in engines leave matching
+   * elements *and their descendants* out; a custom one has to (see
+   * `ScreenshotContext.ignoreElement`). Do this BEFORE turning on screenshots
    * in production — once a feedback is saved, the screenshot is in your DB
    * (or object storage) regardless of what was on the page.
    */
   enableScreenshot?: boolean | undefined;
+  /**
+   * What takes the screenshot when `enableScreenshot` is on: a built-in
+   * engine ({@link BuiltInScreenshotEngine}) or your own
+   * ({@link CustomScreenshotEngine}), or a list of them in the order they are
+   * tried. Defaults to `{ engine: "html2canvas" }`.
+   *
+   * ```ts
+   * screenshotEngine: [
+   *   { engine: "tabcapture" },
+   *   { engine: "html2canvas", options: { maxWidth: 1600 } },
+   * ]
+   * ```
+   *
+   * The next engine is tried when one isn't available in the browser, fails,
+   * gives nothing, or is refused by the visitor in the browser's prompt: after
+   * `"tabcapture"`, an `"html2canvas"` still attaches a rebuilt image. Give
+   * `"tabcapture"` alone to send no image without the visitor's consent. When
+   * every engine fails, the feedback goes without an image.
+   *
+   * What a built-in engine needs is loaded only when it is used (~60 KB gzip
+   * for html2canvas-pro, which ships as a regular dependency of
+   * `@siteping/widget`; you don't need to install anything extra).
+   */
+  screenshotEngine?: ScreenshotEngine | readonly ScreenshotEngine[] | undefined;
   /**
    * Enable right-click (`contextmenu`) to instantly open the comment composer
    * at the cursor location. When enabled, a document-level listener intercepts
@@ -1233,7 +1338,7 @@ export interface FeedbackPayload {
   /** Client-generated UUID for deduplication */
   clientId: string;
   /**
-   * Base64 JPEG `data:` URL of the annotated area. Captured by the widget
+   * Base64 image `data:` URL of the annotated area. Captured by the widget
    * when `enableScreenshot: true` is set in `SitepingConfig`. Null when
    * disabled or when capture failed silently.
    */
@@ -1244,6 +1349,12 @@ export interface FeedbackPayload {
    * capture predates contextual framing.
    */
   screenshotRegion?: ScreenshotRegion | null | undefined;
+  /**
+   * The engine that took the screenshot: `"html2canvas"`, `"tabcapture"`, or
+   * the name a custom engine gave. Null/absent without a screenshot. The
+   * server checks it but doesn't store it.
+   */
+  screenshotEngine?: string | null | undefined;
   /**
    * Snapshot of the last few console messages and failed network requests
    * captured at submit time when `captureDiagnostics` is enabled.

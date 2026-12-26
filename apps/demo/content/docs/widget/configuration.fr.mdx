@@ -54,7 +54,8 @@ function mountFeedback(config: SitepingHttpConfig) { /* endpoint garanti */ }
 
 | Option | Type | Défaut | Ce que ça fait |
 |---|---|---|---|
-| `enableScreenshot` | `boolean` | `false` | Capture un JPEG de la zone annotée à l'envoi — voir [Captures d'écran](/fr/docs/widget/screenshots) |
+| `enableScreenshot` | `boolean` | `false` | Joint une image de la page à chaque feedback à l'envoi — voir [Captures d'écran](/fr/docs/widget/screenshots) |
+| `screenshotEngine` | objet ou tableau | `{ engine: "html2canvas" }` | Ce qui prend l'image, dans l'ordre d'essai : `{ engine: "html2canvas" }`, `{ engine: "tabcapture" }`, ou votre propre `{ onScreenshot }`. Demande `enableScreenshot: true` — voir [Moteurs de capture](/fr/docs/widget/screenshots#moteurs-de-capture) |
 | `enableRightClickComment` | `boolean` | `false` | Clic droit n'importe où pour commenter instantanément — voir [Commentaires au clic droit](/fr/docs/widget/right-click) |
 | `captureDiagnostics` | `boolean` ou objet | `false` | Joint les entrées console récentes (max 50) et les requêtes réseau en échec (max 20, URL enregistrée sans identifiants, query string ni fragment) à chaque feedback. `true` active les deux ; un objet choisit les canaux et des limites plus basses (`maxConsoleEntries` / `maxNetworkEntries` — au-delà, ramenées à 50 / 20, les plafonds du serveur) |
 | `deepLink` | `boolean` ou `{ param?: string }` | `false` | Au premier chargement, met en avant le feedback référencé par `?siteping=<id>` (ou votre paramètre personnalisé) et ouvre sa vue détaillée, fil compris, dans le panneau. Chargement initial uniquement — pour les changements de route, appelez `focusFeedback()` |

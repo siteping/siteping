@@ -23,7 +23,7 @@ function pageSibling(sibling: Element | null, prop: SiblingProp): Element | null
   return current;
 }
 
-/** The host's privacy mask (see screenshot.ts), which widget chrome carries too. */
+/** The host's privacy mask (`data-siteping-ignore="true"`), which widget chrome carries too. */
 function isMasked(node: Node): boolean {
   return node.nodeType === 1 && (node as Element).getAttribute("data-siteping-ignore") === "true";
 }

@@ -120,6 +120,16 @@ describe("ApiClient", () => {
     expect("screenshotRegion" in lastPostBody()).toBe(false);
   });
 
+  it("puts screenshotEngine in the POST body only when an engine took an image", async () => {
+    vi.mocked(fetch).mockImplementation(async () => new Response("{}", { status: 201 }));
+
+    await client.sendFeedback({ ...basePayload, screenshotEngine: "tabcapture" });
+    expect(lastPostBody().screenshotEngine).toBe("tabcapture");
+
+    await client.sendFeedback({ ...basePayload, screenshotEngine: null });
+    expect("screenshotEngine" in lastPostBody()).toBe(false);
+  });
+
   it("omits screenshotRegion from the POST body when the payload never set it", async () => {
     vi.mocked(fetch).mockResolvedValue(new Response("{}", { status: 201 }));
 
@@ -241,6 +251,7 @@ describe("ApiClient", () => {
     ...basePayload,
     screenshotDataUrl: `data:image/jpeg;base64,${"A".repeat(4_000)}`,
     screenshotRegion: { xPct: 0.1, yPct: 0.1, wPct: 0.5, hPct: 0.5 },
+    screenshotEngine: "html2canvas",
   };
 
   const annotation = {
@@ -265,6 +276,7 @@ describe("ApiClient", () => {
   const withoutScreenshot = ({
     screenshotDataUrl: _screenshotDataUrl,
     screenshotRegion: _screenshotRegion,
+    screenshotEngine: _screenshotEngine,
     ...rest
   }: FeedbackPayload): FeedbackPayload => rest;
 

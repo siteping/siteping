@@ -17,11 +17,13 @@ To review what a frame shows, load the widget inside the framed page too.
 
 ## Screenshots
 
-With [`enableScreenshot`](/docs/widget/screenshots), the image is rebuilt from the DOM and the computed styles by [html2canvas-pro](https://github.com/yorickshan/html2canvas-pro), not taken from the screen. What it can't redraw is missing or approximated:
+With [`enableScreenshot`](/docs/widget/screenshots) and its default [engine](/docs/widget/screenshots#screenshot-engines), `html2canvas`, the image is rebuilt from the DOM and the computed styles by [html2canvas-pro](https://github.com/yorickshan/html2canvas-pro), not taken from the screen. What it can't redraw is missing or approximated:
 
 - **Images from another origin** are drawn only when their server sends CORS headers (`Access-Control-Allow-Origin`); otherwise they are left out of the image. Same-origin and `data:` images are drawn.
 - **Cross-origin iframes** come out empty (see [above](#iframes)).
 - **Some CSS** that html2canvas-pro [lists as unsupported or limited](https://yorickshan.github.io/html2canvas-pro/features.html): 3D transforms (`perspective`, `preserve-3d`), `background-attachment: fixed`, parts of masking (`mask-mode: luminance`, `mask-composite`), `backdrop-filter` chains it can't express, `::first-line`, `::first-letter` and `::selection`.
+
+The `tabcapture` engine has none of these limits: it pictures the tab as displayed. It asks the client to share the tab on each feedback, and only Chrome, Edge and Opera on a computer support it.
 
 A capture that fails altogether never blocks the feedback: it is sent without an image. Elements marked `data-siteping-ignore="true"` are left out on purpose ([privacy masking](/docs/widget/screenshots#privacy-masking)).
 

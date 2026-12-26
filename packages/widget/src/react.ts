@@ -21,6 +21,7 @@
  */
 
 import type {
+  ScreenshotEngine,
   SitepingConfig,
   SitepingInstance,
   SitepingPanelAction,
@@ -28,6 +29,7 @@ import type {
 } from "@siteping/core";
 import { useEffect, useRef, useState } from "react";
 import { initSiteping } from "./index.js";
+import { isCustomEngine } from "./screenshot-engines.js";
 
 /**
  * Stable stand-ins for `config.panelActions`. The list itself — ids, labels,
@@ -62,6 +64,25 @@ function freshPanelActions(ref: { readonly current: SitepingConfig }): SitepingC
       href: (fb) => {
         const current = latest().href ?? href;
         return typeof current === "function" ? current(fb) : current;
+      },
+    };
+  });
+}
+
+/**
+ * Same for `config.screenshotEngine`: the engines are read once at mount, but a
+ * custom one runs the `onScreenshot` at its place in the latest config.
+ */
+function freshScreenshotEngine(ref: { readonly current: SitepingConfig }): SitepingConfig["screenshotEngine"] {
+  const engines = (): readonly ScreenshotEngine[] => [ref.current.screenshotEngine ?? []].flat();
+  if (!ref.current.screenshotEngine) return undefined;
+  return engines().map((initial, index) => {
+    // As above: the widget warns about a malformed entry.
+    if (!isCustomEngine(initial)) return initial;
+    return {
+      onScreenshot: (context) => {
+        const latest = engines()[index];
+        return (isCustomEngine(latest) ? latest : initial).onScreenshot(context);
       },
     };
   });
@@ -165,6 +186,7 @@ export function useSiteping(config: SitepingConfig): SitepingInstance | null {
         if (mounted) configRef.current.onAnnotationEnd?.();
       },
       panelActions: freshPanelActions(configRef),
+      screenshotEngine: freshScreenshotEngine(configRef),
       // The widget reads `identity` at each write: after a sign-in or a
       // sign-out, the next feedback or reply goes out as the new account,
       // with no remount (#85).

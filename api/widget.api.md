@@ -39,6 +39,13 @@ export interface AnnotationPayload {
 
 export type AnnotationResponse = Prettify<Serialized<AnnotationRecord>>;
 
+export type BuiltInScreenshotEngine<Name extends ScreenshotEngineName = ScreenshotEngineName> = {
+    [N in Name]: {
+        readonly engine: N;
+        readonly options?: ScreenshotEngineOptions[N] | undefined;
+    };
+}[Name];
+
 export type BuiltinLocale = (typeof BUILTIN_LOCALES)[number];
 
 export interface CommentPermissions {
@@ -48,6 +55,10 @@ export interface CommentPermissions {
 export type CommentResponse = Prettify<Serialized<Omit<CommentRecord, "clientId">> & {
     permissions?: CommentPermissions | undefined;
 }>;
+
+export interface CustomScreenshotEngine {
+    onScreenshot: (context: ScreenshotContext) => Promise<ScreenshotResult | null | undefined> | ScreenshotResult | null | undefined;
+}
 
 export interface DiagnosticsCaptureOptions {
     console?: boolean | undefined;
@@ -70,6 +81,7 @@ export interface FeedbackPayload {
     message: string;
     projectName: string;
     screenshotDataUrl?: null | string | undefined;
+    screenshotEngine?: null | string | undefined;
     screenshotRegion?: ScreenshotRegion | null | undefined;
     type: FeedbackType;
     url: string;
@@ -94,6 +106,11 @@ export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];
 
 export type FeedbackType = (typeof FEEDBACK_TYPES)[number];
 
+export interface Html2CanvasEngineOptions {
+    maxWidth?: number | undefined;
+    quality?: number | undefined;
+}
+
 export interface PageScope {
     url: string;
     urlPattern: null | string;
@@ -106,11 +123,37 @@ export interface RectData {
     yPct: number;
 }
 
+export interface ScreenshotContext {
+    readonly ignoreElement: (node: object) => boolean;
+    readonly isWidgetElement: (node: object) => boolean;
+    readonly rect: {
+        readonly height: number;
+        readonly width: number;
+        readonly x: number;
+        readonly y: number;
+    };
+}
+
+export type ScreenshotEngine = BuiltInScreenshotEngine | CustomScreenshotEngine;
+
+export type ScreenshotEngineName = keyof ScreenshotEngineOptions;
+
+export interface ScreenshotEngineOptions {
+    html2canvas: Html2CanvasEngineOptions;
+    tabcapture: Record<string, never>;
+}
+
 export interface ScreenshotRegion {
     hPct: number;
     wPct: number;
     xPct: number;
     yPct: number;
+}
+
+export interface ScreenshotResult {
+    dataUrl: string;
+    engine: string;
+    region?: ScreenshotRegion | null | undefined;
 }
 
 export type SitepingClientError = SitepingAuthError | SitepingError<"SERVER" | "TIMEOUT"> | SitepingNetworkError | SitepingValidationError;
@@ -631,6 +674,7 @@ interface SitepingBaseConfig {
     projectName: string;
     readOnly?: boolean | undefined;
     scopeAnnotationsByUrl?: boolean | undefined;
+    screenshotEngine?: ScreenshotEngine | readonly ScreenshotEngine[] | undefined;
     showAnnotationsToggle?: boolean | undefined;
     showClosedMarkers?: boolean | undefined;
     theme?: SitepingTheme | undefined;

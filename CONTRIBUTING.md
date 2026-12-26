@@ -77,6 +77,8 @@ Monorepo with bun workspaces + Turborepo. Libraries live in `packages/`, the web
 | `@siteping/adapter-prisma` | published | Node | Prisma database adapter — `@siteping/server`'s handler with a Prisma store built in |
 | `@siteping/adapter-drizzle` | published | Node | Drizzle ORM store (PostgreSQL, Turso/libSQL) |
 | `@siteping/integration-issues` | published | Any | Issue tracker hooks for the server: one GitHub or GitLab issue per feedback, or a custom `IssueTracker` |
+| `@siteping/screenshot-tabcapture` | private | Browser | The widget's `"tabcapture"` screenshot engine: the tab the visitor shares |
+| `@siteping/screenshot-html2canvas` | private | Browser | The widget's `"html2canvas"` screenshot engine: the DOM redrawn by html2canvas-pro |
 | `@siteping/screenshot-storage` | published | Any (`/filesystem`: Node) | Screenshot storage for the stores: S3-compatible buckets, Cloudflare Images, a Drizzle table, filesystem, memory, or a custom `ScreenshotObjectStore` |
 | `@siteping/adapter-memory` | published | Any | In-memory adapter (testing, demos, serverless) |
 | `@siteping/adapter-localstorage` | published | Browser | localStorage adapter (demos, prototyping) |

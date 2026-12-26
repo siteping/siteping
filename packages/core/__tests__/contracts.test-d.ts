@@ -70,6 +70,42 @@ describe("SitepingConfig discriminated union", () => {
     const granular: SitepingConfig = { projectName: "p", store, readOnly: ["delete"] };
     void granular;
   });
+
+  it("takes one screenshot engine or a list, each with the options of its own", () => {
+    const configs: SitepingConfig[] = [
+      { projectName: "p", store, screenshotEngine: { engine: "html2canvas" } },
+      { projectName: "p", store, screenshotEngine: { engine: "html2canvas", options: { maxWidth: 1600 } } },
+      {
+        projectName: "p",
+        store,
+        screenshotEngine: [
+          { engine: "tabcapture" },
+          {
+            onScreenshot: async ({ rect }) =>
+              rect.width > 0 ? { dataUrl: "data:image/png;base64,AA", engine: "mine" } : null,
+          },
+          { engine: "html2canvas", options: { quality: 0.7 } },
+        ],
+      },
+    ];
+    void configs;
+
+    const engines: Record<string, SitepingConfig["screenshotEngine"]> = {
+      // @ts-expect-error — not an engine
+      unknown: { engine: "screen" },
+      // @ts-expect-error — a name alone is no engine
+      name: ["html2canvas"],
+      // @ts-expect-error — not an option of html2canvas
+      foreignOption: { engine: "html2canvas", options: { scale: 2 } },
+      // @ts-expect-error — the wrong type for an option
+      wrongType: [{ engine: "html2canvas", options: { maxWidth: "1600" } }],
+      // @ts-expect-error — tabcapture has no options
+      otherEngine: { engine: "tabcapture", options: { maxWidth: 1600 } },
+    };
+    // @ts-expect-error — the flag takes no engine
+    const flag: SitepingConfig = { projectName: "p", store, enableScreenshot: [{ engine: "html2canvas" }] };
+    void [engines, flag];
+  });
 });
 
 describe("FeedbackUpdateInput closure invariant", () => {
