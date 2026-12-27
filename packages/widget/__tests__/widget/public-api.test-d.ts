@@ -23,6 +23,7 @@ import {
   type PageScope,
   registerLocale,
   type SitepingConfig,
+  type SitepingDeepLinkMethodOptions,
   type SitepingDeepLinkOptions,
   type SitepingErrorCode,
   type SitepingIdentity,
@@ -261,6 +262,8 @@ describe("types used in public signatures are exported", () => {
     expectTypeOf<ReturnType<NonNullable<SitepingConfig["getPageScope"]>>>().toEqualTypeOf<PageScope>();
     expectTypeOf<Parameters<NonNullable<SitepingConfig["onSkip"]>>>().toEqualTypeOf<[SitepingSkipReason]>();
     expectTypeOf<SitepingDeepLinkOptions>().toExtend<NonNullable<SitepingConfig["deepLink"]>>();
+    expectTypeOf<SitepingDeepLinkMethodOptions>().toExtend<NonNullable<SitepingDeepLinkOptions["query"]>>();
+    expectTypeOf<SitepingDeepLinkOptions["fragment"]>().toEqualTypeOf<SitepingDeepLinkOptions["query"]>();
     expectTypeOf<DiagnosticsCaptureOptions>().toExtend<NonNullable<SitepingConfig["captureDiagnostics"]>>();
   });
 

@@ -20,6 +20,7 @@ export type {
   ScreenshotRegion,
   SitepingClientError,
   SitepingConfig,
+  SitepingDeepLinkMethodOptions,
   SitepingDeepLinkOptions,
   SitepingErrorCode,
   SitepingHeadersOption,
