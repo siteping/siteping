@@ -453,6 +453,12 @@ export function launch(config: SitepingConfig): SitepingInstance {
   let markerGeneration = 0;
 
   /**
+   * The identity the host provides, read at each use. While there is one the
+   * modal never shows: neither before a write nor from the panel's button.
+   */
+  const hostIdentity = () => config.identity ?? null;
+
+  /**
    * The author of a write: the host's `identity`, then the one saved in this
    * browser, then the modal's answer (saved) — `null` when the visitor
    * dismisses the modal. Host-provided identity is not persisted: the host
@@ -460,11 +466,19 @@ export function launch(config: SitepingConfig): SitepingInstance {
    * popup is on screen (see `promptIdentity`).
    */
   async function resolveIdentity(overPopup = false): Promise<SitepingIdentity | null> {
-    const known = config.identity ?? getIdentity();
+    const known = hostIdentity() ?? getIdentity();
     if (known) return known;
-    const entered = await promptIdentity(shadow, t, overPopup);
+    const entered = await promptIdentity(shadow, t, { overPopup });
     if (entered) saveIdentity(entered);
     return entered;
+  }
+
+  /** The panel's identity button: the modal again, filled with the saved identity. Dismissing it keeps that one. */
+  async function editIdentity(): Promise<void> {
+    // A sign-in since the panel opened: the host's identity wins, so an edit would do nothing.
+    if (hostIdentity()) return;
+    const entered = await promptIdentity(shadow, t, { initial: getIdentity() });
+    if (entered) saveIdentity(entered);
   }
 
   async function loadPanel(): Promise<PanelType | null> {
@@ -481,6 +495,8 @@ export function launch(config: SitepingConfig): SitepingInstance {
           panelActions: config.panelActions,
           ownFeedback: own,
           resolveIdentity,
+          editIdentity,
+          hasHostIdentity: () => hostIdentity() !== null,
           readOnly: config.readOnly,
         });
         return panelInstance;
@@ -752,7 +768,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
 
   // Flush retry queue on load (HTTP mode only — store mode has no retry queue)
   if (config.endpoint) {
-    flushRetryQueue(config.endpoint, config.identity ?? getIdentity(), {
+    flushRetryQueue(config.endpoint, hostIdentity() ?? getIdentity(), {
       apiKey: config.apiKey,
       headers: config.headers,
     })
@@ -967,9 +983,13 @@ export function launch(config: SitepingConfig): SitepingInstance {
  * Show a modal identity form inside the Shadow DOM.
  * Glassmorphism: frosted backdrop, glass modal, gradient CTA — a bottom sheet
  * on phones (`styles/mobile.ts`), lifted above the on-screen keyboard.
- * Returns null if the user cancels.
+ * `initial` fills the fields in. Returns null if the user cancels.
  */
-function promptIdentity(shadowRoot: ShadowRoot, t: TFunction, overPopup: boolean): Promise<SitepingIdentity | null> {
+function promptIdentity(
+  shadowRoot: ShadowRoot,
+  t: TFunction,
+  { overPopup = false, initial = null }: { overPopup?: boolean; initial?: SitepingIdentity | null },
+): Promise<SitepingIdentity | null> {
   return new Promise((resolve) => {
     // Save the currently focused element to restore on close
     const previouslyFocused = (shadowRoot.activeElement ?? document.activeElement) as HTMLElement | null;
@@ -1015,6 +1035,7 @@ function promptIdentity(shadowRoot: ShadowRoot, t: TFunction, overPopup: boolean
     nameInput.type = "text";
     nameInput.maxLength = IDENTITY_FIELD_MAX_LENGTH;
     nameInput.placeholder = t("identity.namePlaceholder");
+    nameInput.value = initial?.name ?? "";
     nameInput.style.marginBottom = "14px";
 
     const emailLabel = document.createElement("label");
@@ -1027,6 +1048,7 @@ function promptIdentity(shadowRoot: ShadowRoot, t: TFunction, overPopup: boolean
     emailInput.type = "email";
     emailInput.maxLength = IDENTITY_FIELD_MAX_LENGTH;
     emailInput.placeholder = t("identity.emailPlaceholder");
+    emailInput.value = initial?.email ?? "";
 
     const btnRow = document.createElement("div");
     btnRow.className = "sp-identity-actions";

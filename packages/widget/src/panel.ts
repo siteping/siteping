@@ -146,6 +146,9 @@ export class Panel {
   private readonly readOnly: boolean;
   /** The visitor a reply is posted as — `null` when they dismiss the identity prompt. */
   private readonly resolveIdentity: () => Promise<SitepingIdentity | null>;
+  /** Whether the host names the visitor (`config.identity`): nothing to edit then. */
+  private readonly hasHostIdentity: () => boolean;
+  private readonly identityBtn: HTMLElement;
 
   // New feature modules
   private readonly stats: PanelStats;
@@ -189,12 +192,15 @@ export class Panel {
       panelActions?: readonly SitepingPanelAction[] | undefined;
       ownFeedback?: Pick<OwnFeedback, "ids" | "remove"> | undefined;
       resolveIdentity?: () => Promise<SitepingIdentity | null>;
+      editIdentity?: () => Promise<void>;
+      hasHostIdentity?: () => boolean;
       readOnly?: boolean | undefined;
     },
   ) {
     this.shadowRoot = shadowRoot;
     this.readOnly = !!options?.readOnly;
     this.resolveIdentity = options?.resolveIdentity ?? (async () => null);
+    this.hasHostIdentity = options?.hasHostIdentity ?? (() => false);
     this.getScope = options?.getScope ?? (() => ({ url: window.location.pathname, urlPattern: null }));
     this.scopeAnnotationsByUrl = options?.scopeAnnotationsByUrl ?? true;
     this.markerFilter = { byUrl: this.scopeAnnotationsByUrl, closed: options?.showClosedMarkers ?? true };
@@ -240,7 +246,18 @@ export class Panel {
     // Export button
     this.exportBtn = new ExportButton(colors, () => this.feedbacks, this.t);
 
+    // Identity button: an icon alone, named by the dialog it opens.
+    const identityLabel = this.t("identity.title");
+    this.identityBtn = el("button", {
+      class: "sp-identity-btn",
+      title: identityLabel,
+      "aria-label": identityLabel,
+    });
+    this.identityBtn.appendChild(parseSvg(ICON_USER));
+    this.identityBtn.addEventListener("click", () => void options?.editIdentity?.());
+
     const headerRight = el("div", { class: "sp-panel-header-right" });
+    headerRight.appendChild(this.identityBtn);
     headerRight.appendChild(this.exportBtn.element);
     headerRight.appendChild(this.deleteAllBtn);
     headerRight.appendChild(this.closeBtn);
@@ -644,6 +661,8 @@ export class Panel {
     const modal = isCompactViewport();
     this.root.setAttribute("role", modal ? "dialog" : "complementary");
     modal ? this.root.setAttribute("aria-modal", "true") : this.root.removeAttribute("aria-modal");
+    // At each open: the host's `identity` follows its sign-ins and sign-outs.
+    setHidden(this.identityBtn, this.hasHostIdentity());
     this.root.classList.add("sp-panel--open");
     this.scrim.classList.add("sp-scrim--open");
     this.root.setAttribute("aria-hidden", "false");
@@ -654,9 +673,11 @@ export class Panel {
     // Move focus into the panel. Touch: the close button — focusing the
     // search field would throw the keyboard over the list.
     // Not if focus is already inside: a slow load would steal it back from
-    // the card or detail the user has moved to meanwhile.
+    // the card or detail the user has moved to meanwhile, or from the
+    // identity dialog, which sits beside the panel.
     requestAnimationFrame(() => {
-      if (!this.isOpen || this.root.contains(this.shadowRoot.activeElement)) return;
+      const active = this.shadowRoot.activeElement;
+      if (!this.isOpen || this.root.contains(active) || active?.closest(".sp-identity-modal")) return;
       (isCoarsePointer() ? this.closeBtn : this.searchInput).focus();
     });
   }

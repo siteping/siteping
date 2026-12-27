@@ -869,6 +869,82 @@ describe("launcher — annotation:complete integration", () => {
       instance.destroy();
     });
 
+    describe("panel header button", () => {
+      const header = () =>
+        document.querySelector("siteping-widget")!.shadowRoot!.querySelector(".sp-panel-header-right")!;
+      const button = () => header().querySelector<HTMLButtonElement>(".sp-identity-btn")!;
+
+      async function openPanel(config: Partial<SitepingConfig> = {}) {
+        const instance = launch(defaultConfig(config));
+        instance.open();
+        await vi.waitFor(() =>
+          expect(
+            document.querySelector("siteping-widget")!.shadowRoot!.querySelector(".sp-panel--open"),
+          ).not.toBeNull(),
+        );
+        return instance;
+      }
+
+      it("is the left-most one: an icon with an accessible name and no text", async () => {
+        const instance = await openPanel();
+        expect(header().firstElementChild).toBe(button());
+        expect(button().querySelector("svg")).not.toBeNull();
+        expect(button().textContent).toBe("");
+        expect(button().getAttribute("aria-label")).toBe("Identify yourself");
+        expect(button().style.display).toBe("");
+        instance.destroy();
+      });
+
+      it("reopens the dialog with the saved identity, and saves the new one", async () => {
+        const instance = await openPanel();
+        button().click();
+        const { nameInput, emailInput, submitBtn, modal } = await getIdentityModal();
+        expect(nameInput.value).toBe("Test User");
+        expect(emailInput.value).toBe("test@example.com");
+
+        nameInput.value = "Alice";
+        submitBtn.click();
+        await vi.waitFor(() =>
+          expect(mockSaveIdentity).toHaveBeenCalledWith({ name: "Alice", email: "test@example.com" }),
+        );
+        expect(modal.isConnected).toBe(false);
+        instance.destroy();
+      });
+
+      it("keeps the saved identity when the dialog is cancelled", async () => {
+        const instance = await openPanel();
+        button().click();
+        const { nameInput, cancelBtn, modal } = await getIdentityModal();
+        nameInput.value = "Alice";
+        cancelBtn.click();
+        await vi.waitFor(() => expect(modal.isConnected).toBe(false));
+        expect(mockSaveIdentity).not.toHaveBeenCalled();
+        instance.destroy();
+      });
+
+      it("is hidden while the host provides the identity", async () => {
+        const instance = await openPanel({ identity: { name: "Host User", email: "host@example.com" } });
+        expect(button().style.display).toBe("none");
+        instance.destroy();
+      });
+
+      it("keeps the focus in the dialog when the list loads after it opened", async () => {
+        let answer!: (list: { feedbacks: never[]; total: number }) => void;
+        mockGetFeedbacks.mockReturnValue(
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+        );
+        const instance = await openPanel();
+        button().click();
+        const { nameInput } = await getIdentityModal();
+        answer({ feedbacks: [], total: 0 });
+        await new Promise((r) => setTimeout(r, 100));
+        expect(document.querySelector("siteping-widget")!.shadowRoot!.activeElement).toBe(nameInput);
+        instance.destroy();
+      });
+    });
+
     it("returns early on Submit when name is empty (no closeModal)", async () => {
       mockGetIdentity.mockReturnValue(null);
       const instance = launch(defaultConfig());

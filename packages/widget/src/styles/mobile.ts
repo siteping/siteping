@@ -146,6 +146,7 @@ export const MOBILE_CSS = /* css */ `
 
     .sp-export-btn,
     .sp-btn-delete-all,
+    .sp-identity-btn,
     .sp-bulk-select-all {
       min-height: 40px;
     }
@@ -255,7 +256,8 @@ export const MOBILE_CSS = /* css */ `
     }
 
     .sp-export-btn,
-    .sp-btn-delete-all {
+    .sp-btn-delete-all,
+    .sp-identity-btn {
       width: 40px;
       height: 40px;
       padding: 0;
@@ -265,7 +267,8 @@ export const MOBILE_CSS = /* css */ `
     }
 
     .sp-export-btn svg,
-    .sp-btn-delete-all svg {
+    .sp-btn-delete-all svg,
+    .sp-identity-btn svg {
       width: 19px;
       height: 19px;
     }

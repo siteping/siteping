@@ -36,7 +36,7 @@ export default [
   {
     name: "IIFE script bundle (index.global.js)",
     path: "dist/index.global.js",
-    limit: "146 KB",
+    limit: "147.5 KB",
     gzip: true,
   },
 ];

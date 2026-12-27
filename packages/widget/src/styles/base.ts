@@ -102,6 +102,7 @@ export function buildStyles(colors: ThemeColors): string {
       .sp-btn-resolve,
       .sp-btn-delete,
       .sp-btn-delete-all,
+      .sp-identity-btn,
       .sp-btn-danger,
       .sp-btn-primary,
       .sp-btn-ghost,
@@ -1031,7 +1032,8 @@ export function buildStyles(colors: ThemeColors): string {
     /* Bar buttons are icons, as in a system toolbar: a translated label
        ("Tout supprimer", "Alle löschen") pushed Close out of the sheet. The
        label stays in the button, visually hidden, as its accessible name. */
-    .sp-btn-delete-all {
+    .sp-btn-delete-all,
+    .sp-identity-btn {
       width: 32px;
       height: 32px;
       padding: 0;
@@ -1050,7 +1052,12 @@ export function buildStyles(colors: ThemeColors): string {
       transition: var(--sp-tr);
     }
 
-    .sp-btn-delete-all svg {
+    .sp-identity-btn {
+      color: var(--sp-text-secondary);
+    }
+
+    .sp-btn-delete-all svg,
+    .sp-identity-btn svg {
       width: 17px;
       height: 17px;
     }
@@ -1068,6 +1075,11 @@ export function buildStyles(colors: ThemeColors): string {
     @media (hover: hover) and (pointer: fine) {
       .sp-btn-delete-all:hover {
         background: color-mix(in srgb, var(--sp-type-bug) 10%, transparent);
+      }
+
+      .sp-identity-btn:hover {
+        background: var(--sp-fill);
+        color: var(--sp-text);
       }
     }
 
@@ -1362,6 +1374,7 @@ export function buildStyles(colors: ThemeColors): string {
       .sp-btn-resolve,
       .sp-btn-delete,
       .sp-btn-delete-all,
+      .sp-identity-btn,
       .sp-btn-primary,
       .sp-btn-ghost,
       .sp-btn-danger,
@@ -1397,6 +1410,7 @@ export function buildStyles(colors: ThemeColors): string {
       .sp-btn-resolve:focus-visible,
       .sp-btn-delete:focus-visible,
       .sp-btn-delete-all:focus-visible,
+      .sp-identity-btn:focus-visible,
       .sp-btn-primary:focus-visible,
       .sp-btn-ghost:focus-visible,
       .sp-btn-danger:focus-visible,
