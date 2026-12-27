@@ -28,6 +28,16 @@ describe("buildStyles", () => {
     }
   });
 
+  // `.sp-input` has no border, so an inline border colour alone shows nothing.
+  it("draws a red edge around invalid inputs, focused or not", () => {
+    const css = buildStyles(buildThemeColors());
+    for (const selector of ['.sp-input[aria-invalid="true"]', '.sp-input[aria-invalid="true"]:focus']) {
+      const start = css.indexOf(`${selector} {`);
+      expect(start, `${selector} should be styled`).toBeGreaterThan(-1);
+      expect(css.slice(start, css.indexOf("}", start))).toContain("inset 0 0 0 1.5px var(--sp-danger)");
+    }
+  });
+
   it("declares a theme-aware color-scheme on the host so native sub-controls match", () => {
     expect(buildStyles(buildThemeColors("#0066ff", "dark"))).toContain("color-scheme: dark");
     expect(buildStyles(buildThemeColors("#0066ff", "light"))).toContain("color-scheme: light");

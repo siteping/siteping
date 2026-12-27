@@ -103,6 +103,10 @@ describe("Popup", () => {
       expect(textarea!.placeholder).toBe(t("popup.placeholder"));
     });
 
+    it("announces the textarea as required", () => {
+      expect(document.querySelector("textarea")!.getAttribute("aria-required")).toBe("true");
+    });
+
     it("creates a textarea with correct aria-label", () => {
       const textarea = document.querySelector<HTMLTextAreaElement>("textarea")!;
       expect(textarea.getAttribute("aria-label")).toBe(t("popup.textareaAria"));

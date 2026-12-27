@@ -207,6 +207,7 @@ export class Popup {
       outline:none;box-shadow:none;transition:${CONTROL_TRANSITION};
       box-sizing:border-box;
     `;
+    this.textarea.setAttribute("aria-required", "true");
     this.textarea.maxLength = 5000;
     this.paintField(false);
 
