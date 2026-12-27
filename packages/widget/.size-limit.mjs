@@ -34,9 +34,16 @@ export default [
     gzip: true,
   },
   {
+    // Without html2canvas-pro, which stays external.
+    name: "Screenshot engines, both summed (lazy)",
+    path: lazyLoad(dir, "dist/index.js", /^dist-/),
+    limit: "5 KB",
+    gzip: true,
+  },
+  {
     name: "IIFE script bundle (index.global.js)",
     path: "dist/index.global.js",
-    limit: "146 KB",
+    limit: "151 KB",
     gzip: true,
   },
 ];

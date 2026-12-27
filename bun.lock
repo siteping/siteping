@@ -57,7 +57,7 @@
     },
     "packages/adapter-drizzle": {
       "name": "@siteping/adapter-drizzle",
-      "version": "0.2.3",
+      "version": "0.2.4",
       "devDependencies": {
         "@electric-sql/pglite": "^0.5.15",
         "@libsql/client": "^0.18.0",
@@ -99,7 +99,7 @@
     },
     "packages/adapter-prisma": {
       "name": "@siteping/adapter-prisma",
-      "version": "0.7.1",
+      "version": "0.7.2",
       "dependencies": {
         "@siteping/server": "workspace:^",
       },
@@ -119,7 +119,7 @@
     },
     "packages/cli": {
       "name": "@siteping/cli",
-      "version": "0.6.1",
+      "version": "0.6.2",
       "bin": {
         "siteping": "./dist/index.js",
       },
@@ -136,7 +136,7 @@
     },
     "packages/dashboard": {
       "name": "@siteping/dashboard",
-      "version": "0.3.2",
+      "version": "0.3.3",
       "devDependencies": {
         "@siteping/core": "workspace:*",
         "@size-limit/file": "^14.3.0",
@@ -152,7 +152,7 @@
     },
     "packages/integration-issues": {
       "name": "@siteping/integration-issues",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "devDependencies": {
         "@siteping/adapter-memory": "workspace:*",
         "@siteping/core": "workspace:*",
@@ -160,9 +160,19 @@
         "mdast-util-from-markdown": "^2.1.0",
       },
     },
+    "packages/screenshot-html2canvas": {
+      "name": "@siteping/screenshot-html2canvas",
+      "version": "0.0.0",
+      "dependencies": {
+        "html2canvas-pro": "^2.5.2",
+      },
+      "devDependencies": {
+        "@siteping/core": "workspace:*",
+      },
+    },
     "packages/screenshot-storage": {
       "name": "@siteping/screenshot-storage",
-      "version": "0.2.2",
+      "version": "0.2.3",
       "devDependencies": {
         "@aws-crypto/sha256-js": "^5.2.0",
         "@electric-sql/pglite": "^0.5.15",
@@ -179,9 +189,16 @@
         "drizzle-orm",
       ],
     },
+    "packages/screenshot-tabcapture": {
+      "name": "@siteping/screenshot-tabcapture",
+      "version": "0.0.0",
+      "devDependencies": {
+        "@siteping/core": "workspace:*",
+      },
+    },
     "packages/server": {
       "name": "@siteping/server",
-      "version": "0.2.3",
+      "version": "0.2.5",
       "dependencies": {
         "zod": "^4.6.7",
       },
@@ -194,7 +211,7 @@
     },
     "packages/widget": {
       "name": "@siteping/widget",
-      "version": "0.12.3",
+      "version": "0.12.7",
       "dependencies": {
         "@medv/finder": "^4.0.2",
         "html2canvas-pro": "^2.5.2",
@@ -203,6 +220,8 @@
         "@siteping/adapter-localstorage": "workspace:*",
         "@siteping/adapter-memory": "workspace:*",
         "@siteping/core": "workspace:*",
+        "@siteping/screenshot-html2canvas": "workspace:*",
+        "@siteping/screenshot-tabcapture": "workspace:*",
         "@size-limit/file": "^14.3.0",
         "@testing-library/react": "^16.3.3",
         "@types/react": "^19.3.0",
@@ -852,7 +871,11 @@
 
     "@siteping/integration-issues": ["@siteping/integration-issues@workspace:packages/integration-issues"],
 
+    "@siteping/screenshot-html2canvas": ["@siteping/screenshot-html2canvas@workspace:packages/screenshot-html2canvas"],
+
     "@siteping/screenshot-storage": ["@siteping/screenshot-storage@workspace:packages/screenshot-storage"],
+
+    "@siteping/screenshot-tabcapture": ["@siteping/screenshot-tabcapture@workspace:packages/screenshot-tabcapture"],
 
     "@siteping/server": ["@siteping/server@workspace:packages/server"],
 

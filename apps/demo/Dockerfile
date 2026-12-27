@@ -19,6 +19,8 @@ RUN bun install --frozen-lockfile
 # Build workspace packages then demo
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN bun run --filter='@siteping/core' build && \
+    bun run --filter='@siteping/screenshot-tabcapture' build && \
+    bun run --filter='@siteping/screenshot-html2canvas' build && \
     bun run --filter='@siteping/widget' build && \
     bun run --filter='@siteping/dashboard' build && \
     bun run --filter='@siteping/adapter-memory' build && \

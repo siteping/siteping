@@ -71,7 +71,12 @@ export default defineConfig([
     minify: true,
     splitting: true,
     treeshake: "recommended",
-    noExternal: ["@medv/finder", "@siteping/core"],
+    noExternal: [
+      "@medv/finder",
+      "@siteping/core",
+      "@siteping/screenshot-html2canvas",
+      "@siteping/screenshot-tabcapture",
+    ],
     esbuildPlugins: [cssLiteralsPlugin],
     esbuildOptions(o) {
       o.pure = [...pureCalls];
@@ -90,7 +95,12 @@ export default defineConfig([
     minify: true,
     splitting: false,
     treeshake: "recommended",
-    noExternal: ["@medv/finder", "@siteping/core"],
+    noExternal: [
+      "@medv/finder",
+      "@siteping/core",
+      "@siteping/screenshot-html2canvas",
+      "@siteping/screenshot-tabcapture",
+    ],
     esbuildPlugins: [cssLiteralsPlugin],
     esbuildOptions(o) {
       o.pure = [...pureCalls];

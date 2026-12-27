@@ -12,6 +12,8 @@ packages/adapter-kit/ @NeosiaNexus
 packages/server/    @NeosiaNexus
 packages/integration-issues/ @NeosiaNexus
 packages/screenshot-storage/ @NeosiaNexus
+packages/screenshot-tabcapture/ @NeosiaNexus
+packages/screenshot-html2canvas/ @NeosiaNexus
 packages/cli/       @NeosiaNexus
 packages/core/      @NeosiaNexus
 

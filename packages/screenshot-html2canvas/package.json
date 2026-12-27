@@ -1,0 +1,57 @@
+{
+  "name": "@siteping/screenshot-html2canvas",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Screenshot engine for the Siteping widget: renders the annotated area from the DOM with html2canvas-pro, without a prompt",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "rm -rf dist && tsup && node ../../scripts/fix-dts.mjs dist",
+    "check": "tsc --noEmit",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "siteping",
+    "screenshot",
+    "html2canvas",
+    "html2canvas-pro",
+    "dom-rendering",
+    "feedback",
+    "typescript"
+  ],
+  "author": "neosianexus",
+  "license": "MIT",
+  "homepage": "https://siteping.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/siteping/siteping.git",
+    "directory": "packages/screenshot-html2canvas"
+  },
+  "bugs": {
+    "url": "https://github.com/siteping/siteping/issues"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "html2canvas-pro": "^2.5.2"
+  },
+  "devDependencies": {
+    "@siteping/core": "workspace:*"
+  }
+}

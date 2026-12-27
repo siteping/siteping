@@ -95,4 +95,4 @@ Le widget fonctionne sous une politique stricte — sans `'unsafe-inline'` ni `'
 
 Les styles n'ont besoin de rien : le widget style son Shadow DOM par une feuille de style construite et ses autres éléments par le CSSOM, que `style-src` ne restreint pas.
 
-Avec `enableScreenshot`, le moteur de capture rend une copie de la page. Safari dessine cette copie vide sauf si `style-src` autorise `'unsafe-inline'` ; Chrome et Firefox capturent sans. Sans `data:` dans `img-src`, la vérification de démarrage du moteur journalise une violation, sans conséquence.
+Avec `enableScreenshot`, le moteur par défaut (`html2canvas`) dessine une copie de la page. Safari dessine cette copie vide sauf si `style-src` autorise `'unsafe-inline'` ; Chrome et Firefox capturent sans. Sans `data:` dans `img-src`, la vérification de démarrage du moteur journalise une violation, sans conséquence. Le [moteur `tabcapture`](/fr/docs/widget/screenshots#moteurs-de-capture) ne demande rien à la politique.

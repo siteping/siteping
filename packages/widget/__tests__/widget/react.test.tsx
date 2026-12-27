@@ -2,6 +2,7 @@
 
 import type {
   CommentResponse,
+  CustomScreenshotEngine,
   FeedbackResponse,
   SitepingConfig,
   SitepingInstance,
@@ -359,6 +360,51 @@ describe("useSiteping", () => {
     expect(normalizePanelActions(wired)).toEqual([]);
     expect(warn).toHaveBeenCalledTimes(malformed.length);
     warn.mockRestore();
+  });
+
+  it("runs a custom screenshot engine from the latest config", async () => {
+    const config = (screenshotEngine: SitepingConfig["screenshotEngine"]): SitepingConfig => ({
+      endpoint: "/api",
+      projectName: "p",
+      enableScreenshot: true,
+      screenshotEngine,
+    });
+    const first = vi.fn().mockResolvedValue(null);
+    const second = vi.fn().mockResolvedValue({ dataUrl: "data:image/png;base64,AA", engine: "mine" });
+    const { rerender } = render(
+      <Probe config={config([{ engine: "tabcapture" }, { onScreenshot: first }, null as never])} />,
+    );
+    const [builtIn, custom, malformed] = wiredConfig().screenshotEngine as [unknown, CustomScreenshotEngine, unknown];
+    expect(builtIn).toEqual({ engine: "tabcapture" });
+    expect(malformed).toBeNull(); // left for the widget to warn about
+
+    const context = { rect: new DOMRect(1, 2, 3, 4), ignoreElement: () => false, isWidgetElement: () => false };
+    rerender(<Probe config={config([{ engine: "tabcapture" }, { onScreenshot: second }])} />);
+    expect(await custom.onScreenshot(context)).toEqual({ dataUrl: "data:image/png;base64,AA", engine: "mine" });
+    expect(second).toHaveBeenCalledExactlyOnceWith(context);
+    expect(first).not.toHaveBeenCalled();
+
+    // Gone from the latest config: the engine given at mount.
+    rerender(<Probe config={config({ engine: "html2canvas" })} />);
+    await custom.onScreenshot(context);
+    expect(first).toHaveBeenCalledOnce();
+  });
+
+  it("runs a lone custom screenshot engine from the latest config", async () => {
+    const config = (onScreenshot: CustomScreenshotEngine["onScreenshot"]): SitepingConfig => ({
+      endpoint: "/api",
+      projectName: "p",
+      enableScreenshot: true,
+      screenshotEngine: { onScreenshot },
+    });
+    const first = vi.fn().mockResolvedValue(null);
+    const second = vi.fn().mockResolvedValue(null);
+    const { rerender } = render(<Probe config={config(first)} />);
+    const [custom] = [wiredConfig().screenshotEngine].flat() as [CustomScreenshotEngine];
+    rerender(<Probe config={config(second)} />);
+    await custom.onScreenshot({} as never);
+    expect(second).toHaveBeenCalledOnce();
+    expect(first).not.toHaveBeenCalled();
   });
 
   it("ignores widget callbacks after unmount", () => {

@@ -1,10 +1,10 @@
 /**
- * Screenshot capture via html2canvas-pro.
+ * Screenshot capture via html2canvas-pro: the widget's `html2canvas`
+ * engine.
  *
- * `html2canvas-pro` is a regular `dependency` of `@siteping/widget` — every
- * install gets it. We dynamic-import it so bundlers emit a separate chunk
- * loaded only when `enableScreenshot: true` triggers the first capture;
- * hosts that never enable screenshots pay only the disk-space cost.
+ * `html2canvas-pro` is a regular `dependency` of this package. We
+ * dynamic-import it so bundlers emit a separate chunk loaded only on the
+ * first render: importing the engine itself stays cheap.
  *
  * Why the fork rather than html2canvas itself: the original parses only
  * `rgb()` / `hsl()` and has been unmaintained since 2022. Browsers now hand
@@ -18,7 +18,13 @@
  * submitted, just without an image.
  */
 
-import type { ScreenshotRegion } from "@siteping/core";
+import {
+  type Html2CanvasEngineOptions,
+  type ScreenshotContext,
+  type ScreenshotRegion,
+  type ScreenshotResult,
+  screenshotArea,
+} from "@siteping/core";
 
 type Html2CanvasFn = (element: HTMLElement, options?: Html2CanvasOptions) => Promise<HTMLCanvasElement>;
 
@@ -67,21 +73,6 @@ async function loadHtml2Canvas(): Promise<Html2CanvasFn | null> {
   }
 }
 
-export interface CaptureOptions {
-  /** JPEG quality 0..1 (default 0.85). */
-  quality?: number;
-  /** Max output width in CSS pixels (default 1200). Wider canvases are downscaled. */
-  maxWidth?: number;
-}
-
-/** Result of a contextual capture: the JPEG plus where the drawn rect sits in it. */
-export interface AnnotatedScreenshot {
-  /** Base64 JPEG `data:` URL of the padded capture area. */
-  dataUrl: string;
-  /** The drawn rect's position within the image, as fractions of its dimensions. */
-  region: ScreenshotRegion;
-}
-
 /**
  * Runs inside html2canvas-pro's cloned document before it is rendered.
  *
@@ -128,33 +119,28 @@ function roundPct(value: number): number {
  * - JPEG at `quality` (0.85 = ~50–150 KB for a typical annotated area)
  */
 export async function captureAnnotatedScreenshot(
-  rect: DOMRect,
-  options?: CaptureOptions,
-): Promise<AnnotatedScreenshot | null> {
+  rect: ScreenshotContext["rect"],
+  options?: Html2CanvasEngineOptions,
+): Promise<ScreenshotResult | null> {
   const html2canvas = await loadHtml2Canvas();
   if (!html2canvas) return null;
 
   const quality = options?.quality ?? 0.85;
   const maxWidth = options?.maxWidth ?? 1200;
 
-  // Contextual padding, proportional to the rect with fixed floor/ceiling —
-  // small rects still get enough context to be recognizable, huge rects
-  // don't balloon the capture (CSS px).
-  const padX = clamp(48, rect.width * 0.6, 280);
-  const padY = clamp(48, rect.height * 0.6, 220);
-
   // Document coordinates of the drawn rect (rect is viewport-relative).
   const docX = window.scrollX + rect.x;
   const docY = window.scrollY + rect.y;
+  const padded = screenshotArea({ x: docX, y: docY, width: rect.width, height: rect.height });
 
   // Clamp the padded capture area to the document bounds so the engine
   // never renders blank out-of-document margins.
   const docW = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
   const docH = Math.max(document.documentElement.scrollHeight, document.body.scrollHeight);
-  const capX = Math.max(0, docX - padX);
-  const capY = Math.max(0, docY - padY);
-  const capW = Math.min(docW, docX + rect.width + padX) - capX;
-  const capH = Math.min(docH, docY + rect.height + padY) - capY;
+  const capX = Math.max(0, padded.x);
+  const capY = Math.max(0, padded.y);
+  const capW = Math.min(docW, padded.x + padded.width) - capX;
+  const capH = Math.min(docH, padded.y + padded.height) - capY;
   if (capW <= 0 || capH <= 0) return null;
 
   // Fractions are resolution-independent — computed once from CSS-px
@@ -198,7 +184,7 @@ export async function captureAnnotatedScreenshot(
     });
 
     if (canvas.width <= maxWidth) {
-      return { dataUrl: canvas.toDataURL("image/jpeg", quality), region };
+      return { dataUrl: canvas.toDataURL("image/jpeg", quality), region, engine: "html2canvas" };
     }
 
     // Downscale via an off-DOM canvas — keeps payload reasonable on
@@ -213,7 +199,7 @@ export async function captureAnnotatedScreenshot(
     const ctx = scaled.getContext("2d");
     if (!ctx) return null;
     ctx.drawImage(canvas, 0, 0, targetW, targetH);
-    return { dataUrl: scaled.toDataURL("image/jpeg", quality), region };
+    return { dataUrl: scaled.toDataURL("image/jpeg", quality), region, engine: "html2canvas" };
   } catch (err) {
     console.warn("[siteping] Screenshot capture failed:", err);
     return null;
