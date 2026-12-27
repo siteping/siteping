@@ -1466,6 +1466,34 @@ test.describe("Go to annotation", () => {
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(STORED_SCROLL_Y);
   });
 
+  test("a deep link highlights its annotation, with the panel open too", async ({ page, browserName }) => {
+    const project = `e2e-${browserName}-link-highlight`;
+    await seed(page, project, {
+      cssSelector: "#target-element",
+      xpath: "/html/body/div[2]/p",
+      textSnippet: "",
+      elementTag: "P",
+    });
+    const pin = page.locator("#siteping-markers [data-feedback-id]");
+    await expect(pin).toBeVisible();
+    const id = await pin.getAttribute("data-feedback-id");
+    await page.evaluate(
+      async ([projectName, feedbackId]) => {
+        (window as unknown as { __siteping: { destroy: () => void } }).__siteping.destroy();
+        window.history.replaceState(null, "", `/?project=${projectName}&siteping=${feedbackId}`);
+        const { initSiteping } = await import("/widget.js" as string);
+        initSiteping({ endpoint: "/api/siteping", projectName, forceShow: true, deepLink: true });
+      },
+      [project, id],
+    );
+
+    await expect(page.locator(".sp-detail--visible")).toContainText("Go to annotation feedback");
+    const highlight = page.locator("#siteping-markers > div:not([data-feedback-id])");
+    await expect(highlight).toHaveCount(1);
+    await expect(highlight).toHaveCSS("opacity", "1");
+    await expect(highlight).toBeInViewport();
+  });
+
   test("scrolls to the stored offsets while the markers are hidden", async ({ page, browserName }) => {
     await seed(page, `e2e-${browserName}-goto-hidden`, {
       cssSelector: "#target-element",

@@ -1053,6 +1053,33 @@ describe("MarkerManager", () => {
       vi.useRealTimers();
     });
 
+    it.each([
+      { name: "of a feedback that keeps its pin", id: "fb-1", next: ["fb-1", "fb-2"], kept: 1 },
+      { name: "of a feedback that lost its pin", id: "fb-1", next: ["fb-2"], kept: 0 },
+      { name: "of a feedback that never had a pin", id: "fb-closed", next: ["fb-1"], kept: 1 },
+    ])("render after pinHighlight, $name: $kept highlight", ({ id, next, kept }) => {
+      markers.render([makeFeedback({ id: "fb-1" }), makeFeedback({ id: "fb-2" })]);
+      markers.pinHighlight(makeFeedback({ id }));
+
+      markers.render(next.map((id) => makeFeedback({ id })));
+
+      expect(countHighlights()).toBe(kept);
+    });
+
+    it("a highlight kept by render still clears on an outside click", () => {
+      vi.useFakeTimers();
+      const fb = makeFeedback({ id: "fb-kept" });
+      markers.render([fb]);
+      markers.pinHighlight(fb);
+      markers.render([fb]);
+
+      document.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      vi.advanceTimersByTime(400);
+
+      expect(countHighlights()).toBe(0);
+      vi.useRealTimers();
+    });
+
     it("mouseenter during pinned highlight does not replace it", () => {
       const fb1 = makeFeedback({ id: "fb-pinned" });
       const fb2 = makeFeedback({ id: "fb-other" });

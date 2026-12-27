@@ -43,6 +43,7 @@ vi.mock(new URL("../../src/markers.js", import.meta.url).pathname, () => ({
       render: mockMarkersRender,
       highlight: vi.fn(),
       pinHighlight: vi.fn(),
+      unpinHighlight: vi.fn(),
       addFeedback: vi.fn(),
       focusFeedback: vi.fn().mockReturnValue(false),
       destroy: vi.fn(),

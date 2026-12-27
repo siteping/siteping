@@ -263,8 +263,8 @@ export interface SitepingBaseConfig {
    * latest open feedback, and a closed marker never stacks with an open one.
    * A feedback resolved from the panel loses its marker as the list reloads.
    * The panel's list still shows closed feedback under its *All* and
-   * *Closed* tabs, and a `deepLink` to a closed feedback still opens its
-   * detail view there, with no marker to focus.
+   * *Closed* tabs, and a `deepLink` to a closed feedback still scrolls to
+   * its highlighted element and opens its detail view there.
    */
   showClosedMarkers?: boolean | undefined;
   /**
@@ -348,8 +348,9 @@ export interface SitepingBaseConfig {
    * into view, pins its highlight, and pulses the marker — the same visual
    * affordance a marker click produces — then opens the panel on that
    * feedback's detail view, where its discussion thread is. A closed
-   * feedback has no marker under `showClosedMarkers: false`: its link opens
-   * the detail view alone, when the panel's list holds it.
+   * feedback has no marker under `showClosedMarkers: false`: when the panel's
+   * list holds it, its link scrolls to its highlighted element instead. The
+   * highlight stays, with the panel open too, until the next click.
    *
    * - `false` / `undefined` (default): no URL parsing. Existing behavior
    *   unchanged, no host URL inspection.

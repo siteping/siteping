@@ -721,9 +721,10 @@ export function launch(config: SitepingConfig): SitepingInstance {
               openDetail();
             } else if (!showClosedMarkers) {
               // Under `showClosedMarkers: false` a closed feedback has no
-              // marker to focus, but a link to it still opens its detail
-              // view: look it up in the list the panel opens on (its All tab,
-              // in its default scope), where `showFeedback` will find it.
+              // marker to focus, but a link to it still highlights its
+              // element and opens its detail view: look it up in the list the
+              // panel opens on (its All tab, in its default scope), where
+              // `showFeedback` will find it.
               const panelQuery =
                 config.defaultPanelScope === "all" ? { limit: PAGE_SIZE } : { limit: PAGE_SIZE, url: initialScope.url };
               client
@@ -736,7 +737,9 @@ export function launch(config: SitepingConfig): SitepingInstance {
                   if (!linked || !isClosedStatus(linked.status)) return;
                   // Only one that would have had a pin here with closed markers shown
                   const withClosed: MarkerFilter = { ...markerFilter, closed: true };
-                  if (pageMarkers([linked], initialScope, withClosed).length > 0) openDetail();
+                  if (pageMarkers([linked], initialScope, withClosed).length === 0) return;
+                  markers.revealHighlight(linked);
+                  openDetail();
                 })
                 .catch((err) => log("deepLink could not load the feedback:", err));
             }
@@ -825,6 +828,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
       if (key === lastScopeKey) return;
       const prevKey = lastScopeKey;
       lastScopeKey = key;
+      markers.unpinHighlight(); // It belongs to the page just left
       log("SPA navigation detected — refreshing feedbacks for new scope");
       doRefresh().catch(() => {
         // The refresh failed (network error). Roll the dedup key back so a

@@ -89,6 +89,11 @@ const pinIds = () =>
   [...document.querySelectorAll<HTMLElement>("#siteping-markers [data-feedback-id]")].map((m) => m.dataset.feedbackId);
 const clusterBadges = () => document.querySelectorAll("#siteping-markers .sp-cluster-badge");
 const shadow = () => document.querySelector("siteping-widget")!.shadowRoot!;
+/** Highlights on the page, those fading out left aside. */
+const highlights = () =>
+  [...document.querySelectorAll<HTMLElement>("#siteping-markers > div:not([data-feedback-id])")].filter(
+    (h) => h.style.opacity !== "0",
+  );
 const cardIds = () => [...shadow().querySelectorAll<HTMLElement>(".sp-card")].map((c) => c.dataset.feedbackId);
 
 describe("launcher — showClosedMarkers over a real store and real markers", () => {
@@ -181,15 +186,36 @@ describe("launcher — showClosedMarkers over a real store and real markers", ()
     await vi.waitFor(() => expect(shadow().querySelector(".sp-detail--visible")).not.toBeNull());
     expect(shadow().querySelector(".sp-detail")!.textContent).toContain("feedback b");
     expect(pinIds().sort()).toEqual([openId, closedId].sort());
+    expect(highlights()).toHaveLength(1);
   });
 
-  it("false still opens a deep link to a closed feedback, in the panel's detail view", async () => {
+  it("false still opens a deep link to a closed feedback, highlighted, in the panel's detail view", async () => {
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
     window.history.replaceState(null, "", `/?siteping=${closedId}`);
     start({ showClosedMarkers: false, deepLink: true });
 
     await vi.waitFor(() => expect(shadow().querySelector(".sp-detail--visible")).not.toBeNull());
     expect(shadow().querySelector(".sp-detail")!.textContent).toContain("feedback b");
     expect(pinIds()).toEqual([openId]);
+    // Its highlight, not the panel's card
+    expect(shadow().contains(scrolled.mock.contexts[0] as Element)).toBe(false);
+    expect(highlights()).toHaveLength(1);
+  });
+
+  it("drops a deep link's highlight on a client-side navigation to another page", async () => {
+    window.history.replaceState(null, "", `/?siteping=${closedId}`);
+    instance = launch({
+      store,
+      projectName: "demo",
+      forceShow: true,
+      showClosedMarkers: false,
+      deepLink: true,
+      getPageScope: () => ({ url: window.location.pathname === "/" ? PAGE : "/elsewhere", urlPattern: null }),
+    });
+    await vi.waitFor(() => expect(highlights()).toHaveLength(1));
+
+    window.history.pushState(null, "", "/elsewhere");
+    expect(highlights()).toHaveLength(0);
   });
 
   it("false opens nothing for a deep link that matches no feedback", async () => {
