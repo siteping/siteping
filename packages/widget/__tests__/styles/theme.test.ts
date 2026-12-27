@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildStyles } from "../../src/styles/base.js";
+import { PANEL_CSS } from "../../src/styles/panel.js";
 import { buildThemeColors, getTypeColor } from "../../src/styles/theme.js";
 
 describe("buildThemeColors", () => {
@@ -119,7 +119,7 @@ describe("resolve and delete text (Natif inks)", () => {
   // the text (theme.ts: --sp-ink-green, --sp-ink-red); hover only lays a 10%
   // tint under them. Hover is outside what axe computes, hence this check.
   it("draws them in the inks at rest, with a 10% tint on hover", () => {
-    const css = buildStyles(buildThemeColors());
+    const css = PANEL_CSS;
     expect(css).toMatch(/\.sp-btn-resolve\s*\{[^}]*[{;\s]color:\s*var\(--sp-ink-green\)/);
     expect(css).toMatch(/\.sp-btn-delete\s*\{[^}]*[{;\s]color:\s*var\(--sp-ink-red\)/);
     expect(css).toMatch(/\.sp-btn-resolve:hover\s*\{[^}]*var\(--sp-status-open\) 10%, transparent\)/);

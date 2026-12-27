@@ -33,6 +33,7 @@ import { ownFeedback } from "./own-feedback.js";
 import { type MarkerFilter, markerQuery, pageMarkers } from "./page-markers.js";
 import type { Panel as PanelType } from "./panel.js";
 import { StoreClient } from "./store-client.js";
+import { attachStyles } from "./styles/attach.js";
 import { buildStyles } from "./styles/base.js";
 import { buildThemeColors, watchColorScheme } from "./styles/theme.js";
 import { Tooltip } from "./tooltip.js";
@@ -354,20 +355,10 @@ export function launch(config: SitepingConfig): SitepingInstance {
   const shadowMode = readNodeEnv() === "test" ? ("open" as const) : ("closed" as const);
   const shadow = host.attachShadow({ mode: shadowMode });
 
-  // Inject styles into Shadow DOM — adoptedStyleSheets with fallback for Safari < 16.4.
-  // `paint()` writes them from `colors`, again whenever an `auto` theme flips.
-  let paint: () => void;
-  if ("adoptedStyleSheets" in ShadowRoot.prototype) {
-    const sheet = new CSSStyleSheet();
-    shadow.adoptedStyleSheets = [sheet];
-    paint = () => sheet.replaceSync(buildStyles(colors));
-  } else {
-    const style = document.createElement("style");
-    shadow.appendChild(style);
-    paint = () => {
-      style.textContent = buildStyles(colors);
-    };
-  }
+  // `paint()` writes the shadow styles from `colors`, again whenever an `auto`
+  // theme flips. The panel attaches its own, which only read these tokens.
+  const writeStyles = attachStyles(shadow);
+  const paint = () => writeStyles(buildStyles(colors));
   paint();
 
   isolateFromHost(host, shadow);
@@ -437,7 +428,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
   bus.on("markers:changed", (openCount) => fab.updateBadge(openCount));
 
   // Lazy-load Panel on first use (FAB click, instance.open, etc.) to keep the
-  // initial bundle small. Panel + sub-modules are ~14 KB gzip on their own.
+  // initial bundle small. Panel + sub-modules + stylesheet are ~28 KB gzip.
   // Memoize the import promise so subsequent calls reuse the same instance.
   // The promise honestly resolves to null when the widget was destroyed
   // before the panel chunk landed — callers already null-guard.

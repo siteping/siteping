@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { cssLiteralsPlugin, minifyCssLiterals, templateLiterals } from "../../scripts/css-literals.js";
 import type * as Styles from "../../src/styles/base.js";
 import { buildStyles } from "../../src/styles/base.js";
+import { PANEL_CSS } from "../../src/styles/panel.js";
 import { buildThemeColors } from "../../src/styles/theme.js";
 
 const srcDir = fileURLToPath(new URL("../../src/", import.meta.url));
@@ -175,7 +176,11 @@ describe("the widget's CSS literals", () => {
 
   it("bundle into the source stylesheet, minified", async () => {
     const { outputFiles } = await build({
-      stdin: { contents: 'export { buildStyles } from "./styles/base.ts";', resolveDir: srcDir, loader: "ts" },
+      stdin: {
+        contents: 'export { buildStyles } from "./styles/base.ts"; export { PANEL_CSS } from "./styles/panel.ts";',
+        resolveDir: srcDir,
+        loader: "ts",
+      },
       bundle: true,
       format: "iife",
       globalName: "styles",
@@ -183,12 +188,14 @@ describe("the widget's CSS literals", () => {
       plugins: [cssLiteralsPlugin],
       logLevel: "silent",
     });
-    const bundled = runInNewContext(`${outputFiles[0]?.text}\nstyles`) as typeof Styles;
+    const bundled = runInNewContext(`${outputFiles[0]?.text}\nstyles`) as typeof Styles & { PANEL_CSS: string };
     for (const theme of ["light", "dark"] as const) {
       const colors = buildThemeColors("#0066ff", theme);
       const shipped = bundled.buildStyles(colors);
       expect(shipped.length).toBeLessThan(buildStyles(colors).length * 0.75);
       expect(canonical(shipped)).toBe(canonical(buildStyles(colors)));
     }
+    expect(bundled.PANEL_CSS.length).toBeLessThan(PANEL_CSS.length * 0.75);
+    expect(canonical(bundled.PANEL_CSS)).toBe(canonical(PANEL_CSS));
   });
 });

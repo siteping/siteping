@@ -25,28 +25,6 @@ export const ANIMATION_CSS = /* css */ `
     animation: sp-fab-in 0.2s var(--sp-ease-out) backwards;
   }
 
-  /* ---- Marker click: the card it points to lights up once ---- */
-
-  @keyframes sp-flash-bg {
-    from { background-color: var(--sp-accent-light); }
-  }
-
-  .sp-anim-flash {
-    animation: sp-flash-bg 0.6s var(--sp-ease-out);
-  }
-
-  /* ---- Panel: drawer curve in, a faster ease-out on the way out ---- */
-
-  .sp-panel {
-    transform: translateX(110%);
-    transition: transform 0.2s var(--sp-ease-out);
-  }
-
-  .sp-panel.sp-panel--open {
-    transform: translateX(0);
-    transition: transform 0.3s var(--sp-ease-drawer);
-  }
-
   /* ---- Speed dial: items rise out of the FAB, 30ms apart on the way up ---- */
 
   .sp-radial-item {
@@ -75,22 +53,6 @@ export const ANIMATION_CSS = /* css */ `
     transition-delay: calc(var(--sp-i, 0) * 30ms), calc(var(--sp-i, 0) * 30ms), 0s, 0s, 0s, 0s, 0s;
   }
 
-  /* ---- Loading spinner ---- */
-
-  @keyframes sp-spin {
-    to { transform: rotate(360deg); }
-  }
-
-  /* A neutral system spinner: grey track, secondary-text head. */
-  .sp-spinner {
-    width: 20px;
-    height: 20px;
-    border: 2px solid var(--sp-fill-strong);
-    border-top-color: var(--sp-text-secondary);
-    border-radius: 50%;
-    animation: sp-spin 0.6s linear infinite;
-  }
-
   /* ---- Reduced motion: fewer and gentler, not zero ---- */
 
   @media (prefers-reduced-motion: reduce) {
@@ -102,12 +64,6 @@ export const ANIMATION_CSS = /* css */ `
       animation-iteration-count: 1 !important;
       transition-property: opacity, color, background-color, border-color, box-shadow, outline-color !important;
       transition-delay: 0s !important;
-    }
-
-    /* A frozen spinner reads as a hang: it keeps turning, slowly. */
-    .sp-spinner {
-      animation-duration: 1.2s !important;
-      animation-iteration-count: infinite !important;
     }
   }
 `;

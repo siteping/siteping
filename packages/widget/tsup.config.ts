@@ -1,3 +1,4 @@
+import { readdir } from "node:fs/promises";
 import { defineConfig, type Options } from "tsup";
 import { terserPass } from "../../tsup.preset.js";
 import { cssLiteralsPlugin } from "./scripts/css-literals.js";
@@ -6,7 +7,8 @@ import { cssLiteralsPlugin } from "./scripts/css-literals.js";
 //  - ESM+CJS main: ESM is code-split so dynamic imports (Panel, locale
 //    chunks) ship as separate files and only load when actually used; the
 //    CJS twin is a single file (splitting is ESM-only) for require()
-//    consumers — Jest setups, legacy bundlers (#220).
+//    consumers — Jest setups, legacy bundlers (#220). Terser takes a second
+//    pass here too (`terserMain`).
 //  - IIFE main: single global script for <script src> consumers — splitting is
 //    incompatible with IIFE, so everything is inlined. It is the one bundle
 //    browsers run exactly as shipped (no consumer bundler minifies it again),
@@ -59,6 +61,19 @@ const reactUsesMainEntry: EsbuildPlugin = {
   },
 };
 
+// tsup's tree-shaking step re-renders the minified bundle through Rollup,
+// which puts back some of what esbuild had squeezed out (`return  true` for
+// `return!0`, stray semicolons, long helper names in the CJS files). Terser
+// takes it out again, over every file of the main build: the other two builds
+// write to the same dist/ at the same time and own `index.global.js` and
+// `react.*`.
+async function terserMain(): Promise<void> {
+  const files = (await readdir("dist")).filter((f) => /\.c?js$/.test(f) && !/^(?:index\.global|react)\./.test(f));
+  await Promise.all(
+    files.map((file) => terserPass(`dist/${file}`, file.endsWith(".cjs") ? { toplevel: true } : { module: true })),
+  );
+}
+
 export default defineConfig([
   {
     entry: ["src/index.ts"],
@@ -77,6 +92,7 @@ export default defineConfig([
       o.pure = [...pureCalls];
       o.define = { ...o.define, ...keepNodeEnvLiteral };
     },
+    onSuccess: terserMain,
   },
   {
     entry: ["src/index.ts"],
@@ -95,8 +111,15 @@ export default defineConfig([
     esbuildOptions(o) {
       o.pure = [...pureCalls];
       o.define = { ...o.define, ...keepNodeEnvLiteral };
+      // Lays the two stylesheets out side by side. They repeat each other a
+      // lot, but gzip only looks 32 kB back: where the import order puts them,
+      // over 100 kB apart, the file weighs 1 kB more. Injecting a module only
+      // moves it; it exports no global name, so nothing else changes. Terser
+      // would undo it by inlining `buildStyles` where the launcher calls it,
+      // hence `reduce_funcs: false`.
+      o.inject = [...(o.inject ?? []), "src/styles/base.ts", "src/styles/panel.ts"];
     },
-    onSuccess: () => terserPass("dist/index.global.js"),
+    onSuccess: () => terserPass("dist/index.global.js", { compress: { reduce_funcs: false } }),
   },
   {
     entry: ["src/react.ts"],

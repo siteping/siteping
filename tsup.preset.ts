@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { basename } from "node:path";
-import { type MinifyOptions, minify } from "terser";
+import { type CompressOptions, type MinifyOptions, minify } from "terser";
 import type { Options } from "tsup";
 
 /**
@@ -42,13 +42,17 @@ export function sitepingLibrary(overrides: Partial<Options> & Pick<Options, "pla
  * position unmapped. `ascii_only` keeps esbuild's ASCII-only output, so a
  * classic `<script>` decodes the same under any page charset.
  *
- * `preamble` is printed verbatim on the first line, with the map shifted to
+ * `compress` adds to the compressor's options. `preamble` is printed verbatim on the first line, with the map shifted to
  * match. It is the only way to ship a directive such as `"use client"`:
  * Terser drops non-standard directives from the code it minifies.
  */
 export async function terserPass(
   file: string,
-  { preamble, ...options }: Pick<MinifyOptions, "module" | "toplevel"> & { preamble?: string } = {},
+  {
+    preamble,
+    compress,
+    ...options
+  }: Pick<MinifyOptions, "module" | "toplevel"> & { compress?: CompressOptions; preamble?: string } = {},
 ): Promise<void> {
   const name = basename(file);
   const [code, map] = await Promise.all([readFile(file, "utf8"), readFile(`${file}.map`, "utf8")]);
@@ -56,7 +60,7 @@ export async function terserPass(
     { [name]: code },
     {
       ...options,
-      compress: { passes: 2 },
+      compress: { passes: 2, ...compress },
       format: preamble === undefined ? { ascii_only: true } : { ascii_only: true, preamble },
       sourceMap: { content: map, url: `${name}.map` },
     },

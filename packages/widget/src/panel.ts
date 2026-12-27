@@ -57,6 +57,8 @@ import { createPageGroupHeader, groupFeedbacksByPage, PanelSortControls, sortFee
 import { PanelStats } from "./panel-stats.js";
 import { buildThread, type ThreadDraft } from "./panel-thread.js";
 import { focusCardByIndex, getFocusedCardIndex, KeyboardShortcuts } from "./shortcuts.js";
+import { attachStyles } from "./styles/attach.js";
+import { PANEL_CSS } from "./styles/panel.js";
 import { getStatusBgColor, getStatusColor, getTypeBgColor, getTypeColor, type ThemeColors } from "./styles/theme.js";
 import { isCoarsePointer, isCompactViewport, prefersReducedMotion } from "./viewport.js";
 
@@ -410,6 +412,7 @@ export class Panel {
     this.root.appendChild(this.detail.element);
     this.root.appendChild(this.shortcuts.helpOverlay);
     this.root.appendChild(this.shortcuts.hintButton);
+    attachStyles(shadowRoot)(PANEL_CSS);
     shadowRoot.appendChild(this.scrim);
     shadowRoot.appendChild(this.root);
     this.attachSheetDrag();

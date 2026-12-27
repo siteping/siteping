@@ -1,0 +1,282 @@
+import { COMPACT_MEDIA } from "../constants.js";
+
+/**
+ * The panel's phone, touch and accessibility-preference layer, on the axes
+ * described in styles/mobile.ts: appended last in `PANEL_CSS` so it wins over
+ * the desktop rules it adapts. On phones the panel becomes a bottom sheet
+ * with a grabber and its menus become action sheets.
+ *
+ * Sheet mechanics worth knowing before editing:
+ * - The headers (panel and detail) are the swipe-to-close handles, hence
+ *   `touch-action: none`; the stats bar and filters take `pan-x`, so only the
+ *   list scrolls vertically and a drag elsewhere never scrolls the page behind.
+ * - Lists use `overscroll-behavior: contain` for the same reason.
+ * - The filter row scrolls horizontally, which would clip the type menu, so
+ *   menus become `position: fixed` action sheets. Fixed positioning resolves
+ *   against the transformed panel (not the viewport), which lifts them out of
+ *   the row; that only holds while no ancestor in between has a transform or
+ *   backdrop-filter (why the filters carry no material of their own).
+ * - Icon-only header buttons keep their text label, visually hidden, as the
+ *   accessible name.
+ */
+export const PANEL_MOBILE_CSS = /* css */ `
+  .sp-list,
+  .sp-detail-content {
+    overscroll-behavior: contain;
+  }
+
+  @media not all and (hover: hover) and (pointer: fine) {
+    .sp-bulk-checkbox {
+      opacity: 1;
+    }
+
+    .sp-bulk-checkbox::after {
+      content: "";
+      position: absolute;
+      inset: -12px;
+    }
+
+    .sp-bulk-select-all {
+      display: none;
+    }
+
+    .sp-list--has-selection .sp-bulk-select-all {
+      display: flex;
+    }
+
+    .sp-shortcuts-hint {
+      display: none;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .sp-search {
+      font-size: 16px;
+    }
+
+    .sp-search,
+    .sp-filter-dropdown-btn,
+    .sp-sort-btn,
+    .sp-group-toggle,
+    .sp-mine-toggle,
+    .sp-segmented__btn,
+    .sp-btn-resolve,
+    .sp-btn-delete,
+    .sp-bulk-btn-resolve,
+    .sp-bulk-btn-delete,
+    .sp-thread-foot .sp-btn-primary {
+      height: 40px;
+      min-height: 40px;
+    }
+
+    .sp-bulk-btn-deselect {
+      width: 40px;
+      height: 40px;
+    }
+
+    .sp-detail-back {
+      width: 44px;
+      height: 44px;
+    }
+
+    .sp-detail-actions button,
+    .sp-detail-actions a {
+      height: 44px;
+    }
+
+    .sp-export-option,
+    .sp-filter-dropdown-option,
+    .sp-sort-option,
+    .sp-group-header {
+      min-height: 44px;
+    }
+
+    .sp-export-btn,
+    .sp-btn-delete-all,
+    .sp-bulk-select-all {
+      min-height: 40px;
+    }
+
+    /* The filled circle grows with the finger, inside the same 44px target. */
+    .sp-panel-close::before {
+      inset: 5px;
+    }
+
+    /* The expand link keeps its size in the card; its target grows around it. */
+    .sp-card-expand {
+      position: relative;
+    }
+
+    .sp-card-expand::after {
+      content: "";
+      position: absolute;
+      inset: -8px -10px;
+    }
+  }
+
+  /* Short screens (a laptop at 200% zoom, a phone held sideways): the stats
+     give their height to the list, which had shrunk to a few dozen pixels. */
+  @media (max-height: 600px) {
+    .sp-stats-bar {
+      display: none;
+    }
+  }
+
+  @media ${COMPACT_MEDIA} {
+    /* A bottom sheet on the solid grouped background. */
+    .sp-panel {
+      top: auto;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: auto;
+      max-width: none;
+      height: calc(100vh - 48px);
+      height: calc(100dvh - 40px - env(safe-area-inset-top, 0px));
+      border-radius: 16px 16px 0 0;
+      background: var(--sp-grouped);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      box-shadow: var(--sp-shadow-sheet-up);
+      transform: translateY(105%);
+    }
+
+    .sp-panel.sp-panel--open {
+      transform: translateY(0);
+    }
+
+    .sp-panel-header,
+    .sp-detail-header {
+      position: relative;
+      touch-action: none;
+    }
+
+    .sp-panel-header {
+      padding: 24px 8px 6px 20px;
+    }
+
+    .sp-detail-header {
+      padding: 22px 12px 4px 6px;
+    }
+
+    /* The grabber: the swipe-to-close handle made visible. */
+    .sp-panel-header::before,
+    .sp-detail-header::before {
+      content: "";
+      position: absolute;
+      top: 6px;
+      left: 50%;
+      width: 36px;
+      height: 5px;
+      margin-left: -18px;
+      border-radius: 3px;
+      background: var(--sp-grabber);
+    }
+
+    .sp-export-btn,
+    .sp-btn-delete-all {
+      width: 40px;
+      height: 40px;
+      padding: 0;
+      justify-content: center;
+      border-radius: 50%;
+      background: transparent;
+    }
+
+    .sp-export-btn svg,
+    .sp-btn-delete-all svg {
+      width: 19px;
+      height: 19px;
+    }
+
+    .sp-stats-bar {
+      padding: 2px 20px 10px;
+    }
+
+    .sp-filters {
+      padding: 2px 16px 8px;
+    }
+
+    .sp-stats-bar,
+    .sp-filters {
+      touch-action: pan-x;
+    }
+
+    .sp-search {
+      height: 40px;
+    }
+
+    .sp-filter-bar {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      margin: 0 -16px 8px;
+      padding: 0 16px 2px;
+      scrollbar-width: none;
+    }
+
+    .sp-filter-bar::-webkit-scrollbar {
+      display: none;
+    }
+
+    .sp-filter-dropdown {
+      flex: 0 0 auto;
+    }
+
+    .sp-filter-dropdown-btn {
+      width: auto;
+    }
+
+    /* Action sheets: a solid row-coloured card above the bottom edge. */
+    .sp-filter-dropdown-menu,
+    .sp-sort-menu {
+      position: fixed;
+      top: auto;
+      left: 8px;
+      right: 8px;
+      bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+      min-width: 0;
+      padding: 6px;
+      border-radius: 16px;
+      background: var(--sp-row);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      box-shadow: var(--sp-shadow-popover);
+      z-index: 30;
+      /* An action sheet at the bottom edge grows from there, not from its trigger. */
+      transform-origin: bottom center;
+    }
+
+    .sp-filter-dropdown-option,
+    .sp-sort-option {
+      min-height: 44px;
+      font-size: 16px;
+    }
+
+    .sp-list {
+      padding: 8px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .sp-bulk-bar {
+      bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .sp-detail-section {
+      padding: 0 16px;
+    }
+
+    .sp-detail-content {
+      padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+    }
+  }
+
+  /* Increased contrast: rows are drawn with an outline. */
+  @media (prefers-contrast: more) {
+    .sp-card,
+    .sp-detail-message,
+    .sp-detail-meta,
+    .sp-detail-annotation-info,
+    .sp-detail-diag-toggle {
+      box-shadow: inset 0 0 0 1px var(--sp-separator);
+    }
+  }
+`;

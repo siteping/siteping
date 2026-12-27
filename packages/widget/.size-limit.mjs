@@ -12,19 +12,19 @@ export default [
   {
     name: "ESM first load (index.js + static chunks)",
     path: firstLoad(dir, "dist/index.js"),
-    limit: "52 KB",
+    limit: "45 KB",
     gzip: true,
   },
   {
     name: "React entry first load (react.js + static imports)",
     path: firstLoad(dir, "dist/react.js"),
-    limit: "53 KB",
+    limit: "45.5 KB",
     gzip: true,
   },
   {
     name: "Panel, on first open (lazy)",
     path: lazyLoad(dir, "dist/index.js", /^panel-/),
-    limit: "22 KB",
+    limit: "29.5 KB",
     gzip: true,
   },
   {
