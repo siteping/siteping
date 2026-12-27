@@ -59,6 +59,9 @@ const escapeLayers = new WeakMap<Node, Set<() => boolean>>();
 /** Widget `keydown` listeners that handle Tab, by the node they listen on. */
 const tabListeners = new WeakMap<Node, Set<(event: KeyboardEvent) => void>>();
 
+/** Widget `pointerdown` listeners, by the node they listen on. */
+const pointerDownListeners = new WeakMap<Node, Set<(event: PointerEvent) => void>>();
+
 /** Parent of `node`, crossing from a shadow root to its host. */
 const composedParent = (node: Node): Node | null => (node instanceof ShadowRoot ? node.host : node.parentNode);
 
@@ -174,6 +177,22 @@ export function addSurfaceKeydownListener(target: Node, listener: (event: Keyboa
 }
 
 /**
+ * Listen for `pointerdown` on a widget element outside the shadow root. It
+ * runs like any listener; and while a host modal is open, the guard runs it
+ * from `window` in the capture phase before it hides the event from the page,
+ * where a plain listener would never be called.
+ */
+export function addSurfacePointerDownListener(target: Node, listener: (event: PointerEvent) => void): void {
+  let listeners = pointerDownListeners.get(target);
+  if (!listeners) {
+    listeners = new Set();
+    pointerDownListeners.set(target, listeners);
+  }
+  listeners.add(listener);
+  target.addEventListener("pointerdown", listener as EventListener);
+}
+
+/**
  * A host modal is open: an `aria-modal="true"` element is rendered and visible
  * outside the widget, or `<body>` is click-through (how Radix / shadcn modals
  * disable the rest of the page). A `visibility: hidden` element still has
@@ -223,8 +242,9 @@ function willWidgetConsumeEscape(event: KeyboardEvent): boolean {
  * from `window` in the capture phase — ahead of any listener on `document`.
  * Each check runs at event time and only while a host modal is open:
  *
- * - `pointerdown` / `focusin` on a surface are stopped (no widget listener
- *   consumes them): dismiss-on-outside and focus-trap listeners skip them.
+ * - `pointerdown` / `focusin` on a surface are stopped: dismiss-on-outside
+ *   and focus-trap listeners skip them. The widget's own `pointerdown`
+ *   listeners run first ({@link addSurfacePointerDownListener}).
  * - `focusout` is stopped when focus leaves a surface or moves from the page
  *   into one, so a focus trap does not pull it back into the dialog. The
  *   page element being left misses its own `focusout` (React `onBlur`) for
@@ -240,6 +260,13 @@ function willWidgetConsumeEscape(event: KeyboardEvent): boolean {
 export function installHostIsolationGuard(): () => void {
   const hideFromHost = (event: Event): void => {
     if (isSurfaceTarget(event.target) && isHostModalOpen()) event.stopImmediatePropagation();
+  };
+  const onPointerDown = (event: PointerEvent): void => {
+    if (!isSurfaceTarget(event.target) || !isHostModalOpen()) return;
+    for (let node = event.target as Node | null; node; node = composedParent(node)) {
+      for (const listener of [...(pointerDownListeners.get(node) ?? [])]) listener(event);
+    }
+    event.stopImmediatePropagation();
   };
   const onFocusOut = (event: FocusEvent): void => {
     if ((isSurfaceTarget(event.target) || isSurfaceTarget(event.relatedTarget)) && isHostModalOpen()) {
@@ -262,7 +289,7 @@ export function installHostIsolationGuard(): () => void {
     event.stopImmediatePropagation();
   };
   const listeners = [
-    ["pointerdown", hideFromHost],
+    ["pointerdown", onPointerDown],
     ["focusin", hideFromHost],
     ["focusout", onFocusOut],
     ["keydown", onKeyDown],

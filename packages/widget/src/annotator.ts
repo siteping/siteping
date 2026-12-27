@@ -107,6 +107,8 @@ export class Annotator {
   private toolbar: HTMLElement | null = null;
   /** The toolbar's Cancel, and whether it is frozen while a send is in flight (#397). */
   private toolbarCancel: HTMLButtonElement | null = null;
+  /** The toolbar dot's endless pulse, stopped while the form is open. */
+  private pulse: Animation | null = null;
   private cancelFrozen = false;
   private drawingRect: HTMLElement | null = null;
   private startX = 0;
@@ -303,7 +305,7 @@ export class Annotator {
       // strict CSP (`style-src` without 'unsafe-inline') blocks. The guard is
       // for jsdom in tests, where `animate` may be undefined.
       if (!prefersReducedMotion() && typeof dot.animate === "function") {
-        dot.animate([{ opacity: 1 }, { opacity: 0.4 }, { opacity: 1 }], {
+        this.pulse = dot.animate([{ opacity: 1 }, { opacity: 0.4 }, { opacity: 1 }], {
           duration: 1500,
           easing: "ease-in-out",
           iterations: Infinity,
@@ -471,6 +473,7 @@ export class Annotator {
     this.overlay = null;
     this.toolbar = null;
     this.toolbarCancel = null;
+    this.pulse = null;
     this.cancelFrozen = false;
     this.drawingRect = null;
 
@@ -785,6 +788,12 @@ export class Annotator {
       this.toolbarInsets(),
     );
     this.revealSelection(rect);
+    // The pulse invites to draw: nothing to draw while the form is open. And
+    // it is costly there. Each of its frames recomposes the toolbar with every
+    // backdrop blur it touches, the host's sticky header included, which made
+    // dragging the form lag. A cancelled form goes back to drawing.
+    this.pulse?.cancel();
+    void shown.then(() => this.pulse?.play());
     return shown;
   }
 

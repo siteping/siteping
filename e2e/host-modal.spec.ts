@@ -88,6 +88,23 @@ test.describe("Widget over a host modal", () => {
     await expect(page.locator("#host-dialog")).toBeVisible();
   });
 
+  test("dragging the popup moves it and keeps the modal open", async ({ page }) => {
+    const popup = await annotateTheDialog(page);
+    await expect(popup).toHaveCSS("opacity", "1");
+    const left = () => popup.evaluate((element: HTMLElement) => Number.parseFloat(element.style.left));
+    const before = await left();
+    const box = (await popup.boundingBox())!;
+
+    await page.mouse.move(box.x + 6, box.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 94, box.y + 40, { steps: 5 });
+    await page.mouse.up();
+
+    expect(await left()).toBeCloseTo(before - 100, 0);
+    await expect(popup.locator("textarea")).toBeFocused();
+    await expect(page.locator("#host-dialog")).toBeVisible();
+  });
+
   test("opening the feedback panel keeps the modal open", async ({ page }) => {
     await page.locator(".sp-fab").click();
     await page.locator('[data-item-id="chat"]').click();

@@ -1645,3 +1645,138 @@ describe("Popup placement", () => {
     expect(el.style.maxHeight).toBe("");
   });
 });
+
+describe("Popup dragging", () => {
+  let popup: Popup;
+  let el: HTMLElement;
+
+  // jsdom's window is 1024 × 768, the unmeasured card 334 × 280.
+  beforeEach(() => {
+    popup = new Popup(colors, t);
+    el = document.querySelector<HTMLElement>('[role="dialog"][aria-label]')!;
+  });
+
+  afterEach(() => {
+    popup.destroy();
+    vi.mocked(window.matchMedia).mockReset();
+    mockMatchMedia(false);
+  });
+
+  const fire = (type: string, target: Element, x: number, y: number, init: PointerEventInit = {}) => {
+    const event = new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      clientX: x,
+      clientY: y,
+      ...init,
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+  /** Where the card shows: its position, plus the `translate` that moves it during a drag. */
+  const position = () => {
+    const [x = 0, y = 0] = (el.style.translate || "0 0").split(" ").map(Number.parseFloat);
+    return [`${Number.parseFloat(el.style.left) + x}px`, `${Number.parseFloat(el.style.top) + y}px`];
+  };
+
+  it("follows the pointer from its background, until the release", () => {
+    void popup.show(makeBounds());
+    expect(position()).toEqual(["100px", "158px"]);
+    expect(el.style.cursor).toBe("");
+
+    fire("pointerdown", el, 110, 165);
+    expect(el.style.cursor).toBe("grabbing");
+    fire("pointermove", el, 310, 265);
+    expect(position()).toEqual(["300px", "258px"]);
+
+    fire("pointerup", el, 310, 265);
+    expect(el.style.cursor).toBe("");
+    fire("pointermove", el, 400, 400);
+    expect(position()).toEqual(["300px", "258px"]);
+  });
+
+  it("stays inside the viewport and off the toolbar", () => {
+    void popup.show(makeBounds(), undefined, { top: 52, bottom: 0 });
+    fire("pointerdown", el, 110, 165);
+    fire("pointermove", el, -500, -500);
+    expect(position()).toEqual(["8px", "60px"]);
+    fire("pointermove", el, 5000, 5000);
+    expect(position()).toEqual([`${1024 - 8 - 334}px`, `${768 - 8 - 280}px`]);
+  });
+
+  it.each(["textarea", "button[data-type='bug']", "button[data-type='bug'] svg"])(
+    "does not drag from %s",
+    (selector) => {
+      void popup.show(makeBounds());
+      const control = el.querySelector(selector)!;
+      fire("pointerdown", control, 110, 165);
+      fire("pointermove", control, 310, 265);
+      expect(position()).toEqual(["100px", "158px"]);
+    },
+  );
+
+  it("moves without layout nor blur, and settles into place on release", () => {
+    void popup.show(makeBounds());
+    const { background } = el.style;
+    fire("pointerdown", el, 110, 165);
+    // A plain press leaves the look alone
+    expect(el.style.background).toBe(background);
+
+    fire("pointermove", el, 310, 265);
+    expect([el.style.left, el.style.top, el.style.translate]).toEqual(["100px", "158px", "200px 100px"]);
+    expect(el.style.backdropFilter).toBe("none");
+    expect(el.style.background).not.toBe(background);
+
+    fire("pointerup", el, 310, 265);
+    expect([el.style.left, el.style.top, el.style.translate]).toEqual(["300px", "258px", ""]);
+    expect(el.style.backdropFilter).toContain("blur");
+    expect(el.style.background).toBe(background);
+  });
+
+  it("ignores a secondary button and a second pointer", () => {
+    void popup.show(makeBounds());
+    fire("pointerdown", el, 110, 165, { button: 2 });
+    fire("pointermove", el, 310, 265);
+    expect(position()).toEqual(["100px", "158px"]);
+
+    fire("pointerdown", el, 110, 165);
+    fire("pointerdown", el, 200, 200, { pointerId: 2 });
+    fire("pointermove", el, 310, 265, { pointerId: 2 });
+    fire("pointerup", el, 310, 265, { pointerId: 2 });
+    expect(position()).toEqual(["100px", "158px"]);
+    fire("pointermove", el, 120, 165);
+    expect(position()).toEqual(["110px", "158px"]);
+  });
+
+  it("keeps the focus when the background is pressed, not when a control is", () => {
+    void popup.show(makeBounds());
+    const press = (target: Element) => {
+      const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press(el)).toBe(true);
+    expect(press(el.querySelector("textarea")!)).toBe(false);
+  });
+
+  it("drops the drag when the popup closes, and places the next one anew", () => {
+    void popup.show(makeBounds());
+    fire("pointerdown", el, 110, 165);
+    fire("pointermove", el, 310, 265);
+    popup.dismiss();
+    void popup.show(makeBounds());
+    expect(position()).toEqual(["100px", "158px"]);
+    fire("pointermove", el, 400, 400);
+    expect(position()).toEqual(["100px", "158px"]);
+  });
+
+  it("leaves the phone sheet docked", () => {
+    mockMediaQueries(PHONE_MEDIA);
+    void popup.show(makeBounds());
+    fire("pointerdown", el, 110, 700);
+    expect(el.style.cursor).toBe("");
+    fire("pointermove", el, 310, 265);
+    expect([el.style.left, el.style.top, el.style.translate || ""]).toEqual(["0px", "auto", ""]);
+  });
+});

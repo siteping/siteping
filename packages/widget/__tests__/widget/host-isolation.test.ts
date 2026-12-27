@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addSurfaceKeydownListener,
+  addSurfacePointerDownListener,
   installHostIsolationGuard,
   isolateFromHost,
   isWidgetSurface,
@@ -315,6 +316,18 @@ describe("host isolation", () => {
 
       expect(onDocumentPointerDown.mock.calls.map(([event]) => event.target)).toEqual([hostInput]);
       expect(onDocumentFocusIn.mock.calls.map(([event]) => event.target)).toEqual([hostInput]);
+    });
+
+    it("runs the widget's own pointerdown listeners once, still hidden from the host", () => {
+      const onSurfacePointerDown = vi.fn();
+      const onDocumentPointerDown = vi.fn();
+      addSurfacePointerDownListener(surface, onSurfacePointerDown);
+      listenOnDocument("pointerdown", onDocumentPointerDown, true);
+
+      surfaceButton.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+
+      expect(onSurfacePointerDown).toHaveBeenCalledTimes(1);
+      expect(onDocumentPointerDown).not.toHaveBeenCalled();
     });
 
     it("keeps delivering mousedown and click to the widget's own listeners", () => {

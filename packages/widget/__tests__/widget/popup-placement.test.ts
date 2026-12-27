@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computePopupPosition } from "../../src/popup-placement.js";
+import { clampPopupPosition, computePopupPosition } from "../../src/popup-placement.js";
 
 const viewport = { width: 1280, height: 720 };
 const popup = { width: 300, height: 260 };
@@ -79,5 +79,28 @@ describe("computePopupPosition", () => {
     const narrowViewport = { width: 320, height: 720 };
     const position = computePopupPosition(anchor(100, 200, 200, 250), popup, narrowViewport);
     expect(position.left).toBe(8);
+  });
+});
+
+describe("clampPopupPosition", () => {
+  const insets = { top: 52, bottom: 40 };
+
+  it("leaves a position inside the usable viewport alone", () => {
+    expect(clampPopupPosition({ top: 200, left: 500 }, popup, viewport, insets)).toEqual({ top: 200, left: 500 });
+  });
+
+  it("stops at the viewport margins and the reserved bands", () => {
+    expect(clampPopupPosition({ top: -50, left: -50 }, popup, viewport, insets)).toEqual({ top: 60, left: 8 });
+    expect(clampPopupPosition({ top: 2000, left: 2000 }, popup, viewport, insets)).toEqual({
+      top: 720 - 40 - 8 - 260,
+      left: 1280 - 8 - 300,
+    });
+  });
+
+  it("sticks a popup larger than the viewport to its top left corner", () => {
+    expect(clampPopupPosition({ top: 100, left: 100 }, popup, { width: 200, height: 200 })).toEqual({
+      top: 8,
+      left: 8,
+    });
   });
 });

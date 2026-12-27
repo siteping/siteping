@@ -1,10 +1,16 @@
 import type { FeedbackType } from "@siteping/core";
 import { EASE_OUT, POPUP_HIDE_TRANSITION_MS, Z_INDEX_MAX } from "./constants.js";
 import { el, focusRing, isMacPlatform, parseSvg, pressable, setText } from "./dom-utils.js";
-import { addSurfaceKeydownListener, isolateFromHost, setSurfaceInert } from "./host-isolation.js";
+import {
+  addSurfaceKeydownListener,
+  addSurfacePointerDownListener,
+  isolateFromHost,
+  setSurfaceInert,
+} from "./host-isolation.js";
 import type { TFunction, Translations } from "./i18n/index.js";
 import { ICON_BUG, ICON_CHANGE, ICON_OTHER, ICON_QUESTION } from "./icons.js";
 import {
+  clampPopupPosition,
   computePopupPosition,
   NO_VIEWPORT_INSETS,
   POPUP_FALLBACK_SIZE,
@@ -61,7 +67,8 @@ type PopupSubmitHandler = (result: PopupResult) => Promise<void>;
  * filled controls, the categories as tiles tinted by their own colour, a
  * filled accent Send. On phones it is a solid bottom sheet of grouped rows
  * that rides above the on-screen keyboard instead of a card floating over
- * the annotated area.
+ * the annotated area. The card moves: its background is a drag handle, to
+ * uncover the page under it.
  * Lives outside Shadow DOM.
  */
 export class Popup {
@@ -95,6 +102,20 @@ export class Popup {
   /** Rendered as a bottom sheet — decided per `show()` from the viewport. */
   private sheet = false;
   private stopKeyboardTracking: (() => void) | null = null;
+  /** Bands the card must not cover, for the current `show()`. */
+  private insets: ViewportInsets = NO_VIEWPORT_INSETS;
+  /** The drag in progress. */
+  private drag: {
+    pointerId: number;
+    /** Where the pointer went down. */
+    x: number;
+    y: number;
+    /** The card's position and size at that moment. */
+    from: { top: number; left: number };
+    size: { width: number; height: number };
+    /** Where the card is now, or null until the pointer moves. */
+    to: { top: number; left: number } | null;
+  } | null = null;
 
   /**
    * True from `show()` until its promise settles — through typing, the
@@ -299,6 +320,7 @@ export class Popup {
     this.root.appendChild(this.hint);
     this.root.appendChild(btnRow);
     isolateFromHost(this.root);
+    this.attachDrag();
     document.body.appendChild(this.root);
 
     // Bind every `t()`-derived string into the freshly-built DOM. Kept as a
@@ -453,12 +475,13 @@ export class Popup {
     style.borderRadius = this.sheet ? "16px 16px 0 0" : "18px";
     // The sheet is solid grouped background (it covers half the screen and
     // holds the keyboard's focus); the card is material, lit along its top edge.
-    style.background = this.sheet ? surface.grouped : surface.material;
-    style.backdropFilter = this.sheet ? "none" : MATERIAL_BLUR;
-    style.setProperty("-webkit-backdrop-filter", this.sheet ? "none" : MATERIAL_BLUR);
+    this.paintSurface(this.sheet);
     style.boxShadow = this.sheet
       ? `0 -0.5px 0 ${surface.hairline}, 0 -10px 40px rgba(0, 0, 0, 0.16)`
       : `inset 0 0.5px 0 ${surface.edge}, ${surface.shadowCard}`;
+    // A finger on the card drags it instead of scrolling the page.
+    style.touchAction = this.sheet ? "" : "none";
+    this.insets = insets;
     style.overscrollBehavior = this.sheet ? "contain" : "";
     this.stopKeyboardTracking?.();
     this.stopKeyboardTracking = null;
@@ -506,8 +529,94 @@ export class Popup {
       // so the type buttons that enable Send are in view.
       style.maxHeight = `${Math.max(0, maxHeight - this.verticalChromeHeight())}px`;
       style.overflowY = "auto";
+      // It fills the band's height: a vertical swipe scrolls it, a sideways one still drags it.
+      style.touchAction = "pan-y";
       this.root.scrollTop = 0;
     }
+  }
+
+  /**
+   * Drag the card by its background: anywhere but its controls. It stays
+   * inside the viewport and off the toolbar; the next `show()` places it anew.
+   *
+   * Each move must stay cheap for the compositor to keep up: the card moves
+   * by `translate` (`left` / `top` would lay out and repaint it every frame),
+   * its size is read once, and it turns solid meanwhile, since the backdrop
+   * blur is computed again at every position. `translate`, not `transform`,
+   * which the entry animation owns and transitions.
+   */
+  private attachDrag(): void {
+    addSurfacePointerDownListener(this.root, (e) => {
+      if (this.drag || e.button !== 0 || !this.isDragHandle(e)) return;
+      // From the inline position, not the rendered box: the entry transform scales that one.
+      this.drag = {
+        pointerId: e.pointerId,
+        x: e.clientX,
+        y: e.clientY,
+        from: { top: Number.parseFloat(this.root.style.top), left: Number.parseFloat(this.root.style.left) },
+        size: this.measure(),
+        to: null,
+      };
+      this.root.style.cursor = "grabbing";
+      this.root.setPointerCapture?.(e.pointerId);
+    });
+    // Pressing the background keeps the focus, and the caret, where they are.
+    this.root.addEventListener("mousedown", (e) => {
+      if (this.isDragHandle(e)) e.preventDefault();
+    });
+    this.root.addEventListener("pointermove", (e) => {
+      const { drag } = this;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      if (!drag.to) {
+        this.root.style.willChange = "translate";
+        this.paintSurface(true);
+      }
+      const { from } = drag;
+      drag.to = clampPopupPosition(
+        { top: from.top + e.clientY - drag.y, left: from.left + e.clientX - drag.x },
+        drag.size,
+        { width: window.innerWidth, height: window.innerHeight },
+        this.insets,
+      );
+      this.root.style.translate = `${drag.to.left - from.left}px ${drag.to.top - from.top}px`;
+    });
+    const release = (e: PointerEvent) => {
+      if (e.pointerId === this.drag?.pointerId) this.endDrag();
+    };
+    this.root.addEventListener("pointerup", release);
+    this.root.addEventListener("pointercancel", release);
+  }
+
+  private endDrag(): void {
+    if (!this.drag) return;
+    const { to } = this.drag;
+    const { style } = this.root;
+    this.drag = null;
+    style.cursor = "";
+    if (!to) return;
+    style.top = `${to.top}px`;
+    style.left = `${to.left}px`;
+    style.translate = "";
+    style.willChange = "";
+    this.paintSurface(false);
+  }
+
+  /** The popup's own surface: solid grouped background, or translucent material over the blurred page. */
+  private paintSurface(solid: boolean): void {
+    const { style } = this.root;
+    const { surface } = this.colors;
+    const filter = solid ? "none" : MATERIAL_BLUR;
+    style.background = solid ? surface.grouped : surface.material;
+    style.backdropFilter = filter;
+    style.setProperty("-webkit-backdrop-filter", filter);
+  }
+
+  /** Whether a press lands on the card's background: not on a control, nor on its scrollbar. */
+  private isDragHandle(e: MouseEvent): boolean {
+    if (this.sheet || (e.target as Element).closest("button, textarea")) return false;
+    if (this.root.style.overflowY !== "auto") return true;
+    const x = e.clientX - this.root.getBoundingClientRect().left - this.root.clientLeft;
+    return x >= 0 && x < this.root.clientWidth;
   }
 
   private hiddenTransform(): string {
@@ -753,6 +862,7 @@ export class Popup {
 
   private hideElement(): void {
     this.cancelPendingTransition();
+    this.endDrag();
     // Remove focus trap
     this.removeKeydownTrap?.();
     this.removeKeydownTrap = null;

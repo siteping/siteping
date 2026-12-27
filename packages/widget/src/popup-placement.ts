@@ -97,3 +97,22 @@ export function computePopupPosition(
 
   return { top, left, maxHeight };
 }
+
+/**
+ * Keep a popup the user drags inside the usable viewport (the viewport minus
+ * `insets`), so its actions stay reachable and the toolbar uncovered. A popup
+ * larger than the usable area sticks to its top left corner.
+ */
+export function clampPopupPosition(
+  { top, left }: { top: number; left: number },
+  popup: Size,
+  viewport: Size,
+  insets: ViewportInsets = NO_VIEWPORT_INSETS,
+): { top: number; left: number } {
+  const maxTop = viewport.height - insets.bottom - POPUP_VIEWPORT_MARGIN_PX - popup.height;
+  const maxLeft = viewport.width - POPUP_VIEWPORT_MARGIN_PX - popup.width;
+  return {
+    top: Math.max(insets.top + POPUP_VIEWPORT_MARGIN_PX, Math.min(top, maxTop)),
+    left: Math.max(POPUP_VIEWPORT_MARGIN_PX, Math.min(left, maxLeft)),
+  };
+}

@@ -411,6 +411,42 @@ test.describe("Annotation popup placement", () => {
     );
     expect(typeRowOffset).toBeGreaterThanOrEqual(0);
   });
+
+  test("nothing animates under the open popup, and the toolbar pulses again once it is cancelled", async ({ page }) => {
+    const endless = () =>
+      page.evaluate(
+        () =>
+          document.getAnimations().filter((a) => a.effect?.getTiming().iterations === Number.POSITIVE_INFINITY).length,
+      );
+    await startAnnotating(page);
+    expect(await endless()).toBe(1);
+    await drawRectangle(page, 150, 250);
+    expect(await endless()).toBe(0);
+    await page.locator('body > [role="dialog"]').getByRole("button", { name: "Cancel" }).click();
+    await expect.poll(endless).toBe(1);
+  });
+
+  test("moves when dragged by its background, keeping the comment focused", async ({ page }) => {
+    await startAnnotating(page);
+    await drawRectangle(page, 150, 250);
+    const dialog = page.locator('body > [role="dialog"]');
+    await expect(dialog).toHaveCSS("opacity", "1");
+    await expect(dialog.locator("textarea")).toBeFocused();
+    await page.keyboard.type("Before ");
+    const before = (await dialog.boundingBox())!;
+
+    // The padding, left of the type buttons
+    await page.mouse.move(before.x + 6, before.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(before.x + 306, before.y + 100, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.type("after");
+
+    const after = (await dialog.boundingBox())!;
+    expect(after.x - before.x).toBeCloseTo(300, 0);
+    expect(after.y - before.y).toBeCloseTo(60, 0);
+    await expect(dialog.locator("textarea")).toHaveValue("Before after");
+  });
 });
 
 test.describe("Keyboard-only annotation", () => {
