@@ -77,6 +77,7 @@ vi.mock("../../src/markers.js", () => ({
       render: vi.fn(),
       highlight: vi.fn(),
       pinHighlight: vi.fn(),
+      unpinHighlight: vi.fn(),
       addFeedback: vi.fn(),
       destroy: vi.fn(),
       count: 0,

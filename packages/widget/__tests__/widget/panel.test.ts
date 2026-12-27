@@ -3,6 +3,7 @@
 import type {
   CommentResponse,
   FeedbackResponse,
+  SitepingConfig,
   SitepingPanelAction,
   SitepingPanelActionContext,
   SitepingPanelActionFeedback,
@@ -1918,6 +1919,121 @@ describe("Panel", () => {
 
       // Markers render for every URL here, so the detail view keeps the jump.
       expect(shadow.querySelector(".sp-detail-btn-goto")).not.toBeNull();
+    });
+
+    describe("'Go to annotation' across pages", () => {
+      type Navigation = Pick<SitepingConfig, "canNavigateToPage" | "navigateToPage">;
+
+      /** Opens the detail view of a feedback left on `url`, from the page `/`. */
+      async function openDetail(url: string, pageNavigation: Navigation, scopeAnnotationsByUrl = true) {
+        panel.destroy();
+        panel = new Panel(shadow, colors, bus, apiClient as never, "test-project", markers as never, t, "fr", {
+          getScope: () => ({ url: "/", urlPattern: null }),
+          scopeAnnotationsByUrl,
+          defaultPanelScope: "all",
+          pageNavigation,
+        });
+        const fb = makeFeedback({ id: "fb-nav", url, annotations: [annotation] });
+        apiClient.getFeedbacks.mockResolvedValue({ feedbacks: [fb], total: 1 });
+        await panel.open();
+        shadow.querySelector<HTMLElement>('[data-feedback-id="fb-nav"]')!.click();
+        return shadow.querySelector<HTMLButtonElement>(".sp-detail-btn-goto");
+      }
+
+      it.each([true, false])("navigates through navigateToPage (scopeAnnotationsByUrl: %s)", async (scoped) => {
+        const navigateToPage = vi.fn();
+        const button = await openDetail("/pricing", { canNavigateToPage: true, navigateToPage }, scoped);
+        button!.click();
+
+        expect(navigateToPage).toHaveBeenCalledExactlyOnceWith({ url: "/pricing", feedbackId: "fb-nav" });
+        expect(markers.revealPin).not.toHaveBeenCalled();
+      });
+
+      it("asks a canNavigateToPage function about the target URL", async () => {
+        const canNavigateToPage = vi.fn(({ url }: { url: string }) => url === "/pricing");
+        expect(await openDetail("/pricing", { canNavigateToPage })).not.toBeNull();
+        expect(canNavigateToPage).toHaveBeenCalledWith({ url: "/pricing", feedbackId: "fb-nav" });
+        expect(await openDetail("/admin", { canNavigateToPage })).toBeNull();
+      });
+
+      it("doesn't navigate without canNavigateToPage, even with navigateToPage set", async () => {
+        const navigateToPage = vi.fn();
+        expect(await openDetail("/pricing", { navigateToPage })).toBeNull();
+
+        // Project-wide markers keep their button, which stays on the page
+        vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+        (await openDetail("/pricing", { navigateToPage }, false))!.click();
+        expect(markers.revealPin).toHaveBeenCalledWith("fb-nav");
+        expect(navigateToPage).not.toHaveBeenCalled();
+      });
+
+      it("scrolls on the current page, without asking the host", async () => {
+        const canNavigateToPage = vi.fn(() => true);
+        const navigateToPage = vi.fn();
+        vi.spyOn(window, "scrollTo").mockImplementation(() => {});
+        (await openDetail("/", { canNavigateToPage, navigateToPage }))!.click();
+
+        expect(markers.revealPin).toHaveBeenCalledWith("fb-nav");
+        expect(canNavigateToPage).not.toHaveBeenCalled();
+        expect(navigateToPage).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        "",
+        "  ",
+        "javascript:alert(1)",
+        " JaVaScRiPt:alert(1)",
+        "data:text/html,x",
+        "mailto:a@b.c",
+        "https://user:pw@example.com/",
+        "//user@example.com/",
+      ])("never offers %j, nor hands it to the host", async (url) => {
+        const canNavigateToPage = vi.fn(() => true);
+        expect(await openDetail(url, { canNavigateToPage })).toBeNull();
+        expect(canNavigateToPage).not.toHaveBeenCalled();
+      });
+
+      it.each(["https://example.com/pricing", "//example.com/pricing", "/\\example.com/pricing"])(
+        "leaves for another site only if a function allows it: %s",
+        async (url) => {
+          expect(await openDetail(url, { canNavigateToPage: true })).toBeNull();
+          expect(await openDetail(url, { canNavigateToPage: () => true })).not.toBeNull();
+        },
+      );
+
+      it("allows an absolute URL on the current origin with true", async () => {
+        const url = `${window.location.origin}/pricing`;
+        expect(await openDetail(url, { canNavigateToPage: true })).not.toBeNull();
+      });
+
+      it("reports a canNavigateToPage that throws and hides the button", async () => {
+        const onActionError = vi.fn();
+        bus.on("panel:action-error", onActionError);
+        const failure = new Error("router not ready");
+        const canNavigateToPage = () => {
+          throw failure;
+        };
+        expect(await openDetail("/pricing", { canNavigateToPage })).toBeNull();
+        expect(onActionError).toHaveBeenCalledWith(failure);
+      });
+
+      it("reports a navigateToPage that throws or rejects", async () => {
+        const onActionError = vi.fn();
+        bus.on("panel:action-error", onActionError);
+        const failure = new Error("no such route");
+        const navigateToPage = vi.fn<NonNullable<Navigation["navigateToPage"]>>(() => {
+          throw failure;
+        });
+        const button = await openDetail("/pricing", { canNavigateToPage: true, navigateToPage });
+        button!.click();
+        expect(onActionError).toHaveBeenCalledExactlyOnceWith(failure);
+
+        navigateToPage.mockImplementation(async () => {
+          throw failure;
+        });
+        button!.click();
+        await vi.waitFor(() => expect(onActionError).toHaveBeenCalledTimes(2));
+      });
     });
 
     it("detail onGoToAnnotation falls back to the stored offsets, with the highlight pinned", async () => {

@@ -23,6 +23,7 @@ import {
   type PageScope,
   registerLocale,
   type SitepingConfig,
+  type SitepingDeepLinkMethodOptions,
   type SitepingDeepLinkOptions,
   type SitepingErrorCode,
   type SitepingIdentity,
@@ -76,6 +77,24 @@ describe("defaultPanelScope", () => {
   it("leaves out the template scope, which only some routes offer", () => {
     // @ts-expect-error: "This type" can't be a default, it needs the route's urlPattern
     initSiteping({ projectName: "p", store, defaultPanelScope: "template" });
+  });
+});
+
+describe("page navigation", () => {
+  it("takes a boolean or a predicate, and a navigation callback, in both modes", () => {
+    expectTypeOf(initSiteping).toBeCallableWith({
+      projectName: "p",
+      endpoint: "/api/siteping",
+      canNavigateToPage: ({ url, feedbackId }) => url.startsWith("/") && feedbackId !== "",
+      navigateToPage: ({ url }) => void url,
+    });
+    expectTypeOf(initSiteping).toBeCallableWith({ projectName: "p", store, canNavigateToPage: true });
+    expectTypeOf<SitepingConfig["canNavigateToPage"]>().toEqualTypeOf<
+      boolean | ((options: { url: string; feedbackId: string }) => boolean) | undefined
+    >();
+    expectTypeOf<SitepingConfig["navigateToPage"]>().toEqualTypeOf<
+      ((options: { url: string; feedbackId: string }) => void) | undefined
+    >();
   });
 });
 
@@ -261,6 +280,8 @@ describe("types used in public signatures are exported", () => {
     expectTypeOf<ReturnType<NonNullable<SitepingConfig["getPageScope"]>>>().toEqualTypeOf<PageScope>();
     expectTypeOf<Parameters<NonNullable<SitepingConfig["onSkip"]>>>().toEqualTypeOf<[SitepingSkipReason]>();
     expectTypeOf<SitepingDeepLinkOptions>().toExtend<NonNullable<SitepingConfig["deepLink"]>>();
+    expectTypeOf<SitepingDeepLinkMethodOptions>().toExtend<NonNullable<SitepingDeepLinkOptions["query"]>>();
+    expectTypeOf<SitepingDeepLinkOptions["fragment"]>().toEqualTypeOf<SitepingDeepLinkOptions["query"]>();
     expectTypeOf<DiagnosticsCaptureOptions>().toExtend<NonNullable<SitepingConfig["captureDiagnostics"]>>();
   });
 

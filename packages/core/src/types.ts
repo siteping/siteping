@@ -64,10 +64,24 @@ export const IDENTITY_FIELD_MAX_LENGTH = 200;
 export const PROJECT_NAME_MAX_LENGTH = 191;
 export const CLIENT_ID_MAX_LENGTH = 191;
 
-/** Deep-link configuration — controls how a feedback id is read from the URL. */
-export interface SitepingDeepLinkOptions {
-  /** Query parameter name carrying the feedback id. Defaults to `"siteping"`. */
+/** Settings of one `deepLink` method, the query string or the fragment. */
+export interface SitepingDeepLinkMethodOptions {
+  /** Name of the parameter carrying the feedback id, for this method alone. Defaults to `deepLink`'s own `param`. */
   param?: string | undefined;
+}
+
+/**
+ * Where `deepLink` reads a feedback id from. `query` and `fragment` are both
+ * enabled by default; enabling one of them, with `true` or an object, disables
+ * the other unless it is enabled too.
+ */
+export interface SitepingDeepLinkOptions {
+  /** Name of the parameter carrying the feedback id, and its optional suffixes. Defaults to `"siteping"`. */
+  param?: string | undefined;
+  /** Links in the query string, `?siteping=<id>`. */
+  query?: boolean | SitepingDeepLinkMethodOptions | undefined;
+  /** Links in the fragment, `#siteping=<id>`. */
+  fragment?: boolean | SitepingDeepLinkMethodOptions | undefined;
 }
 
 /**
@@ -256,6 +270,37 @@ export interface SitepingBaseConfig {
    */
   defaultPanelScope?: "page" | "all" | undefined;
   /**
+   * Whether "Go to annotation" can take the reviewer to an annotation on
+   * another page. A function receives the annotation's page `url`, as
+   * `getPageScope()` recorded it (the pathname by default), and its
+   * `feedbackId`, and returns whether to show the button for it.
+   *
+   * - `false` (default): no navigation. The button only shows for the current
+   *   page's feedback, or, under `scopeAnnotationsByUrl: false`, for every
+   *   feedback, whose anchor it then looks for on the current page.
+   * - `true`: every annotation with a non-empty URL on the current origin can
+   *   be navigated to.
+   * - function: also asked about URLs on another origin, which it may allow.
+   *
+   * Feedback is visitor input: a URL that isn't http(s) once resolved against
+   * the page (`javascript:`, `data:`…), or that holds a username or password,
+   * is never navigated to, nor passed to the function. A function has to rule
+   * out other sites itself: `//example.com` starts with a `/` too.
+   */
+  canNavigateToPage?: boolean | ((options: { url: string; feedbackId: string }) => boolean) | undefined;
+  /**
+   * Performs the navigation when "Go to annotation" is used on an annotation
+   * of another page that `canNavigateToPage` allows, e.g. through a
+   * client-side router. Receives the same `url` and `feedbackId` as
+   * `canNavigateToPage`.
+   *
+   * Defaults to a full page load of `url`. With `deepLink` enabled, it loads
+   * a link to the feedback, which opens there:
+   * `<url>#siteping=<id>,navigate=1`, or `<url>?siteping=<id>,navigate=1`
+   * when `deepLink` only allows query links.
+   */
+  navigateToPage?: ((options: { url: string; feedbackId: string }) => void) | undefined;
+  /**
    * When true (default), the page shows a marker for closed feedback too:
    * a check for `resolved`, a slash for `wont_fix`. Set to `false` to keep
    * only open feedback (`open`, `in_progress`) on the page: the markers'
@@ -263,8 +308,8 @@ export interface SitepingBaseConfig {
    * latest open feedback, and a closed marker never stacks with an open one.
    * A feedback resolved from the panel loses its marker as the list reloads.
    * The panel's list still shows closed feedback under its *All* and
-   * *Closed* tabs, and a `deepLink` to a closed feedback still opens its
-   * detail view there, with no marker to focus.
+   * *Closed* tabs, and a `deepLink` to a closed feedback still scrolls to
+   * its highlighted element and opens its detail view there.
    */
   showClosedMarkers?: boolean | undefined;
   /**
@@ -338,30 +383,63 @@ export interface SitepingBaseConfig {
   /** Called when the widget is skipped (production mode, viewport under `minViewportWidth`, SSR — no DOM) */
   onSkip?: ((reason: SitepingSkipReason) => void) | undefined;
   /**
-   * Auto-focus a specific annotation when its ID appears in the URL query
-   * string. Lets hosts deeplink directly into a feedback from external
-   * systems (Zammad tickets, Slack notifications, dashboard rows).
+   * Auto-focus a specific annotation when its ID appears in the URL, in the
+   * query string (`?siteping=<id>`) or the fragment (`#siteping=<id>`). Lets
+   * hosts deeplink directly into a feedback from external systems (Zammad
+   * tickets, Slack notifications, dashboard rows).
    *
-   * When enabled, the widget reads the configured query parameter from
-   * `window.location.search` right after the initial markers load. If the
-   * value matches a visible feedback ID, the widget scrolls the annotation
-   * into view, pins its highlight, and pulses the marker — the same visual
-   * affordance a marker click produces — then opens the panel on that
-   * feedback's detail view, where its discussion thread is. A closed
-   * feedback has no marker under `showClosedMarkers: false`: its link opens
-   * the detail view alone, when the panel's list holds it.
+   * When enabled, the widget reads the configured parameter right after the
+   * initial markers load. If the value matches a visible feedback ID, the
+   * widget scrolls the annotation into view, pins its highlight, and pulses
+   * the marker — the same visual affordance a marker click produces — then
+   * opens the panel on that feedback's detail view, where its discussion
+   * thread is. A closed feedback has no marker under `showClosedMarkers:
+   * false`: when the panel's list holds it, its link scrolls to its
+   * highlighted element instead. The highlight stays, with the panel open too,
+   * until the next click. When the URL holds both links, the fragment's wins.
+   *
+   * Append `,panel=0` to the ID (`?siteping=<id>,panel=0`) to scroll to the
+   * annotation and leave the panel closed. `,panel=1` opens it, like the ID
+   * alone.
+   *
+   * Append `,navigate=1` to act as the panel's "Go to annotation" does: scroll
+   * to the annotation, with the panel open on desktop and hidden on phones,
+   * where it would cover the page. An explicit `panel` suffix decides over it.
+   *
+   * Once the annotation is shown, a fragment link is removed from the URL and
+   * a query link stays. Append `,strip-param=1` to remove the parameter, or
+   * `,strip-param=0` to leave it, whichever of the two the link uses.
+   *
+   * Append `,highlight=0` to scroll to the annotation without highlighting it.
+   * `,highlight=1` highlights it, like the ID alone.
+   *
+   * These suffixes combine in any order.
    *
    * - `false` / `undefined` (default): no URL parsing. Existing behavior
    *   unchanged, no host URL inspection.
-   * - `true`: enabled with default query parameter name `siteping`.
-   * - object: enabled with a custom parameter name. Use this to avoid
-   *   clashes with host-app query keys.
+   * - `true`: query string and fragment, under the parameter name `siteping`.
+   * - object: another parameter name, to avoid clashes with host-app keys, or
+   *   one of the two methods alone: `{ query: true }` or `{ fragment: false }`
+   *   for the query string, `{ fragment: true }` or `{ query: false }` for the
+   *   fragment. Each may have its own name: `{ fragment: { param: "fb" } }`.
    *
-   * Only the initial load triggers focus. Subsequent URL changes (SPA
-   * navigation, `history.pushState`, hash updates) are ignored —
+   * A query link only triggers focus on the initial load. Subsequent changes
+   * of the query string (SPA navigation, `history.pushState`) are ignored —
    * deliberate, to avoid surprising re-scrolls during normal browsing.
    * Hosts that need re-focus on route change can call
    * `instance.focusFeedback(id)` explicitly.
+   *
+   * A fragment link never reaches the server, and following one within a page
+   * doesn't reload it. It is also followed after the initial load, when the
+   * fragment changes (a click on a link, back/forward) and, unless
+   * `watchNavigation` is `false`, when a client-side navigation leads to a URL
+   * that carries one. The parameter may sit among others
+   * (`#tab=2&siteping=<id>`), but not inside a hash router's route
+   * (`#/orders?siteping=<id>`).
+   *
+   * Removing a link leaves the rest of the URL as it was. The history entry is
+   * replaced, so back and forward still work, but returning to it doesn't
+   * focus the feedback again. A link that matches no feedback stays.
    */
   deepLink?: boolean | SitepingDeepLinkOptions | undefined;
   /**
@@ -378,8 +456,9 @@ export interface SitepingBaseConfig {
    * the scope key (`getPageScope().url` + template) actually changes.
    *
    * This re-fetches data only — it deliberately does NOT re-focus or re-scroll
-   * to an annotation (deep-link focus stays initial-load only; see `deepLink`),
-   * so normal browsing is never interrupted by a surprise scroll.
+   * to an annotation (a query link is followed on the initial load only; see `deepLink`),
+   * so normal browsing is never interrupted by a surprise scroll. The one
+   * exception is a URL whose fragment names a feedback, a `deepLink` too.
    *
    * - `true` (default) — watch navigation and re-fetch on route change.
    * - `false` — never touch the History API; hosts drive updates manually via
@@ -446,8 +525,8 @@ export interface SitepingBaseConfig {
    * because a store in `store` mode may throw its own errors, which reach
    * here unchanged.
    *
-   * Also receives whatever a `panelActions` callback throws or rejects with
-   * (non-`Error` values are wrapped). Those host failures are not API
+   * Also receives whatever a `panelActions` callback, `canNavigateToPage` or
+   * `navigateToPage` throws or rejects with (non-`Error` values are wrapped). Those host failures are not API
    * failures, so they are not emitted on the public `feedback:error` event.
    * The widget has no UI for them, so they are also always logged with
    * `console.error`, whether or not `onError` is set.

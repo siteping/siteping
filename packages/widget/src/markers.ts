@@ -591,13 +591,23 @@ export class MarkerManager {
     this.bus.emit("markers:changed", openCount);
   }
 
+  /**
+   * Rebuild every pin. A pinned highlight outlasts it (opening the panel
+   * reloads the list, and the pins with it) unless its feedback lost its pin;
+   * a feedback that had none, a closed one under `showClosedMarkers: false`,
+   * keeps it. On a page change, call `unpinHighlight` first.
+   */
   render(feedbacks: FeedbackResponse[]): void {
+    const pinned = this.pinnedFeedback;
+    const hadPin = this.entries.some((entry) => entry.feedback.id === pinned?.id);
+    const stillPinned = feedbacks.find((feedback) => feedback.id === pinned?.id) ?? (hadPin ? null : pinned);
     this.clear();
     feedbacks.forEach((feedback, i) => {
       const entry = this.buildEntry(feedback, i + 1);
       this.entries.push(entry);
     });
     this.buildClusters();
+    if (stillPinned) this.pinHighlight(stillPinned, false);
     // Announce the number of visible markers to assistive tech (WCAG 4.1.3):
     // a feedback whose anchor isn't on the page has none to point at (#304).
     // Skip the announcement when the host page has not provided a live
@@ -1023,7 +1033,7 @@ export class MarkerManager {
     }
   }
 
-  /** `fade` is off when a reposition re-places an already visible highlight: it must not blink. */
+  /** `fade` is off when a reposition or a render re-places an already visible highlight: it must not blink. */
   showHighlight(feedback: FeedbackResponse, fade = true): void {
     this.removeHighlightElements();
     for (const annotation of feedback.annotations) {
@@ -1057,9 +1067,9 @@ export class MarkerManager {
     }
   }
 
-  pinHighlight(feedback: FeedbackResponse): void {
+  pinHighlight(feedback: FeedbackResponse, fade = true): void {
     this.unpinHighlight();
-    this.showHighlight(feedback);
+    this.showHighlight(feedback, fade);
     this.pinnedFeedback = feedback;
     this.onDocumentClick = (e: MouseEvent) => {
       if (this.container.contains(e.target as Node)) return;
@@ -1068,7 +1078,7 @@ export class MarkerManager {
     document.addEventListener("click", this.onDocumentClick, { capture: true });
   }
 
-  private unpinHighlight(): void {
+  unpinHighlight(): void {
     if (this.onDocumentClick) {
       document.removeEventListener("click", this.onDocumentClick, { capture: true });
       this.onDocumentClick = null;

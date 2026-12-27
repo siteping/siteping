@@ -251,6 +251,19 @@ describe("useSiteping", () => {
     expect(wiredConfig().identity).toBeUndefined();
   });
 
+  it("hands the widget the page navigation options of the latest render", () => {
+    const base: SitepingConfig = { endpoint: "/api", projectName: "p" };
+    const navigateToPage = vi.fn();
+    const { rerender } = render(<Probe config={base} />);
+    // Unset stays unset: the widget then navigates by itself.
+    expect(wiredConfig().navigateToPage).toBeUndefined();
+
+    rerender(<Probe config={{ ...base, canNavigateToPage: true, navigateToPage }} />);
+    expect(initSpy).toHaveBeenCalledTimes(1);
+    expect(wiredConfig().canNavigateToPage).toBe(true);
+    expect(wiredConfig().navigateToPage).toBe(navigateToPage);
+  });
+
   it("keeps onError fresh across rerenders (was frozen at mount before)", () => {
     const e1 = vi.fn();
     const e2 = vi.fn();

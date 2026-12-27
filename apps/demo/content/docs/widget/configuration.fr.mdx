@@ -57,9 +57,41 @@ function mountFeedback(config: SitepingHttpConfig) { /* endpoint garanti */ }
 | `enableScreenshot` | `boolean` | `false` | Capture un JPEG de la zone annotée à l'envoi — voir [Captures d'écran](/fr/docs/widget/screenshots) |
 | `enableRightClickComment` | `boolean` | `false` | Clic droit n'importe où pour commenter instantanément — voir [Commentaires au clic droit](/fr/docs/widget/right-click) |
 | `captureDiagnostics` | `boolean` ou objet | `false` | Joint les entrées console récentes (max 50) et les requêtes réseau en échec (max 20, URL enregistrée sans identifiants, query string ni fragment) à chaque feedback. `true` active les deux ; un objet choisit les canaux et des limites plus basses (`maxConsoleEntries` / `maxNetworkEntries` — au-delà, ramenées à 50 / 20, les plafonds du serveur) |
-| `deepLink` | `boolean` ou `{ param?: string }` | `false` | Au premier chargement, met en avant le feedback référencé par `?siteping=<id>` (ou votre paramètre personnalisé) et ouvre sa vue détaillée, fil compris, dans le panneau. Chargement initial uniquement — pour les changements de route, appelez `focusFeedback()` |
+| `deepLink` | `boolean` ou `{ param?, query?, fragment? }` | `false` | Ouvre un feedback depuis un lien : `?siteping=<id>` ou `#siteping=<id>` fait défiler jusqu'à son annotation, la met en surbrillance jusqu'au prochain clic et ouvre sa vue détaillée, fil compris, dans le panneau. Voir [Liens vers un feedback](#liens-vers-un-feedback) |
 | `identity` | `{ name, email }` | — | Pré-remplit les champs d'auteur depuis la session de l'application hôte (ex. SSO, ou [Better Auth](/fr/docs/server#recette--better-auth)) : évite la modale d'identité, jamais persisté dans le localStorage. N'authentifie pas les requêtes API — une politique [`access`](/fr/docs/server#accès-personnalisé) côté serveur s'en charge, à partir de votre cookie de session sur la même origine ou d'un bearer envoyé avec `headers`. `useSiteping` suit les rendus : après une connexion ou une déconnexion, le retour ou la réponse suivante part au nom du nouveau compte. Avec `initSiteping`, `destroy()` puis initialisez à nouveau |
 | `panelActions` | tableau | — | Vos propres boutons et liens dans la vue détail d'un feedback — créer un ticket, l'ouvrir dans votre outil de suivi. Voir [Actions du panneau](/fr/docs/widget/panel-actions) |
+
+### Liens vers un feedback
+
+`deepLink: true` suit les liens dans la query string, `/une/page?siteping=<id>`, et dans le fragment, `/une/page#siteping=<id>`. Si une URL contient les deux, le fragment l'emporte. Un objet change le nom du paramètre, ou choisit l'un des deux :
+
+```ts
+// Les deux, comme `true`
+deepLink: { query: true, fragment: true, param: "siteping" }
+deepLink: { query: { param: "siteping" }, fragment: { param: "siteping" } }
+
+// La query string seule
+deepLink: { query: true }
+deepLink: { fragment: false }
+
+// Le fragment seul
+deepLink: { fragment: true }
+deepLink: { query: false }
+```
+
+Les deux sont actifs par défaut. Dès que vous en activez un, avec `true` ou un objet, l'autre est désactivé, sauf si vous l'activez aussi. Les liens « Ouvrir sur la page » du dashboard et ceux des outils de suivi passent par la query string.
+
+Des suffixes après l'identifiant pilotent le panneau, la surbrillance et la barre d'adresse. Combinez-les dans n'importe quel ordre :
+
+- `<id>,panel=0` fait défiler jusqu'à l'annotation et laisse le panneau fermé. `,panel=1` l'ouvre, comme l'identifiant seul.
+- `<id>,navigate=1` agit comme *Aller à l'annotation* : le panneau s'ouvre sur ordinateur et laisse la place à la page sur téléphone, où un panneau déjà ouvert se ferme. Un suffixe `panel` l'emporte.
+- `<id>,highlight=0` fait défiler jusqu'à l'annotation sans la mettre en surbrillance. `,highlight=1` la met en surbrillance, comme l'identifiant seul.
+- `<id>,strip-param=1` retire le lien de la barre d'adresse une fois l'annotation affichée, et `,strip-param=0` l'y laisse. Par défaut, un lien par fragment est retiré et un lien par query string reste. Le reste de l'URL ne change pas, et les boutons précédent et suivant fonctionnent toujours.
+
+Les deux types de lien ne sont pas suivis au même moment :
+
+- **Query string** : au premier chargement uniquement. Pour les changements de route, appelez `focusFeedback()`.
+- **Fragment** : aussi après le premier chargement, quand le fragment change ou qu'une navigation côté client (voir `watchNavigation`) mène à une telle URL. Il n'atteint jamais votre serveur. Pas pour les liens à l'intérieur d'une route d'un routeur par hash (`#/commandes?siteping=<id>`).
 
 ## Mode relecteur
 
@@ -75,11 +107,41 @@ Pour un client qui relit pendant que votre équipe trie. En plus, le widget masq
 |---|---|---|---|
 | `scopeAnnotationsByUrl` | `boolean` | `true` | N'affiche que les marqueurs créés sur la page courante. Filtré côté serveur **et** côté client, donc les annotations ne peuvent pas fuiter d'une page à l'autre. `false` donne des marqueurs à l'échelle du projet : un marqueur s'affiche partout où son ancre se résout, pour les retours sur ce que toutes les pages partagent, comme un en-tête. La liste du panneau a sa propre portée, réglée par `defaultPanelScope` |
 | `defaultPanelScope` | `"page"` \| `"all"` | `"page"` | La portée sur laquelle s'ouvre la liste du panneau : *Cette page*, ou *Toutes les pages* pour les relecteurs qui trient sur tout le site. Ils peuvent toujours en changer, et leur choix tient jusqu'à la destruction du widget. Les marqueurs suivent `scopeAnnotationsByUrl` dans tous les cas |
-| `showClosedMarkers` | `boolean` | `true` | Affiche aussi un marqueur pour les feedbacks clos : une coche pour *résolu*, une barre oblique pour *sans suite*. `false` ne garde sur la page que les feedbacks ouverts et en cours : les marqueurs ne demandent que ces statuts au serveur, un marqueur clos ne s'empile jamais avec un marqueur ouvert, et un feedback résolu depuis le panneau quitte la page au rechargement de la liste. Les onglets *Tous* et *Clôturé* du panneau listent toujours les feedbacks clos ; un feedback clos n'a alors aucun marqueur que `focusFeedback()` puisse cibler, et un lien `deepLink` vers lui ouvre seulement sa vue détaillée, quand la liste du panneau le contient |
+| `showClosedMarkers` | `boolean` | `true` | Affiche aussi un marqueur pour les feedbacks clos : une coche pour *résolu*, une barre oblique pour *sans suite*. `false` ne garde sur la page que les feedbacks ouverts et en cours : les marqueurs ne demandent que ces statuts au serveur, un marqueur clos ne s'empile jamais avec un marqueur ouvert, et un feedback résolu depuis le panneau quitte la page au rechargement de la liste. Les onglets *Tous* et *Clôturé* du panneau listent toujours les feedbacks clos ; un feedback clos n'a alors aucun marqueur que `focusFeedback()` puisse cibler, et un lien `deepLink` vers lui fait défiler jusqu'à son élément mis en surbrillance et ouvre sa vue détaillée, quand la liste du panneau le contient |
+| `canNavigateToPage` | `boolean` ou `({ url }) => boolean` | `false` | Indique si *Aller à l'annotation* peut emmener le relecteur vers une annotation d'une autre page. `true` autorise toutes les annotations dont l'URL n'est pas vide ; une fonction décide d'après l'URL de la page de l'annotation. Voir [Naviguer entre les pages](#naviguer-entre-les-pages) |
+| `navigateToPage` | `({ url }) => void` | chargement complet | La façon dont *Aller à l'annotation* navigue vers une autre page autorisée par `canNavigateToPage`, par exemple via votre routeur côté client |
 | `getPageScope` | `() => { url, urlPattern }` | pathname | Redéfinit ce que « la page courante » veut dire — renvoyez une `url` stable (et éventuellement un gabarit comme `/produits/:id` en `urlPattern`) pour que les routes dynamiques partagent leurs feedbacks |
-| `watchNavigation` | `boolean` | `true` | Recharge les feedbacks lors d'une navigation SPA (patch de l'History API + `popstate`/`hashchange`). Données uniquement — ne fait jamais défiler ni ne redonne le focus. Mettez `false` et appelez `refresh()` vous-même pour vous en passer |
+| `watchNavigation` | `boolean` | `true` | Recharge les feedbacks lors d'une navigation SPA (patch de l'History API + `popstate`/`hashchange`). Données uniquement — ne fait jamais défiler ni ne redonne le focus, sauf vers un feedback que la nouvelle URL désigne dans son fragment (voir [Liens vers un feedback](#liens-vers-un-feedback)). Mettez `false` et appelez `refresh()` vous-même pour vous en passer |
 
 > Le cadrage par défaut est `window.location.pathname` — par construction il ne contient aucune query string, donc les tokens ou paramètres de recherche présents dans l'URL n'atteignent jamais le serveur. Si vous fournissez `getPageScope`, conservez cette propriété : renvoyez un chemin ou un gabarit, pas `location.href`.
+
+### Naviguer entre les pages
+
+Par défaut, la vue détail n'affiche **Aller à l'annotation** que pour les feedbacks de la page courante (ou, avec `scopeAnnotationsByUrl: false`, pour tous, en cherchant l'élément sur la page courante). Définissez `canNavigateToPage` pour l'afficher aussi pour les autres pages :
+
+```ts
+initSiteping({
+  endpoint: "/api/siteping",
+  projectName: "my-project",
+  defaultPanelScope: "all",
+  canNavigateToPage: ({ url }) => url.startsWith("/docs/"),
+  deepLink: true,
+  navigateToPage: ({ url, feedbackId }) => router.push(`${url}#siteping=${feedbackId},navigate=1`),
+});
+```
+
+`url` est l'`url` du cadrage sous lequel le feedback a été laissé : le pathname, ou ce que votre `getPageScope` a renvoyé. Si ce n'est pas une adresse de votre site, convertissez-la dans `navigateToPage`.
+
+Sans `navigateToPage`, le bouton recharge entièrement la page cible. Pour y ouvrir aussi le feedback, activez [`deepLink`](#liens-vers-un-feedback) sur les deux pages :
+
+- Avec les liens par fragment, comme avec `deepLink: true`, il charge `<url>#siteping=<id>,navigate=1`.
+- Avec les liens par query string seuls, `deepLink: { query: true }`, il charge `<url>?siteping=<id>,navigate=1`. Si votre `getPageScope` inclut la query string, excluez-en ce paramètre, ou utilisez les liens par fragment.
+
+Sans `deepLink`, le bouton ouvre seulement la page. Votre propre `navigateToPage` décide pour elle-même : ajoutez le lien à l'URL, comme ci-dessus.
+
+> Les URL des feedbacks viennent de la personne qui les a envoyés. Le widget ne navigue jamais vers une URL qui n'est pas en http(s) une fois résolue par rapport à la page, ou qui contient un nom d'utilisateur ou un mot de passe, et ne la transmet pas à vos fonctions. `true` refuse aussi les autres origines. Une fonction peut les autoriser, elle doit donc vérifier la cible : une URL comme `//example.com` commence par `/` mais mène à un autre site.
+
+Avec `useSiteping`, les deux options suivent les rendus. Une erreur levée par l'une de ces fonctions est journalisée et transmise à `onError`, comme celle d'une [action du panneau](/fr/docs/widget/panel-actions#erreurs).
 
 ## Callbacks
 

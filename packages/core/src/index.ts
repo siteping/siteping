@@ -90,6 +90,7 @@ export type {
   SitepingBaseConfig,
   SitepingCapabilities,
   SitepingConfig,
+  SitepingDeepLinkMethodOptions,
   SitepingDeepLinkOptions,
   SitepingHeadersOption,
   SitepingHttpConfig,

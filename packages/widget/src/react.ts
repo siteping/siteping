@@ -70,7 +70,7 @@ function freshPanelActions(ref: { readonly current: SitepingConfig }): SitepingC
 /**
  * Initialise the SitePing widget for the lifetime of the calling component.
  *
- * Every callback and `identity` follow re-renders: after a sign-in or a
+ * Every callback, `identity` and `canNavigateToPage` follow re-renders: after a sign-in or a
  * sign-out, the next feedback or reply goes out as the new account. Other
  * options are read once, at mount.
  *
@@ -170,6 +170,15 @@ export function useSiteping(config: SitepingConfig): SitepingInstance | null {
       // with no remount (#85).
       get identity() {
         return configRef.current.identity;
+      },
+      // Read at each use too, so a router captured by a later render is the
+      // one that navigates. Getters, not wrappers: an unset `navigateToPage`
+      // must stay unset for the widget's own navigation to apply.
+      get canNavigateToPage() {
+        return configRef.current.canNavigateToPage;
+      },
+      get navigateToPage() {
+        return configRef.current.navigateToPage;
       },
     });
     if (!mounted) {
