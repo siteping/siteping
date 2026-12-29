@@ -42,6 +42,11 @@ describe("createSitepingHandler — configuration errors carry a stable code", (
         }),
     ],
     [
+      "CONFIG_CONTEXT_INVALID",
+      // A JavaScript caller's typo, or a schema library older than Standard Schema.
+      () => createSitepingHandler({ store: new MemoryStore(), context: { parse: () => ({}) } as never }),
+    ],
+    [
       "CONFIG_WEBHOOK_TIMEOUT_INVALID",
       () =>
         createSitepingHandler({

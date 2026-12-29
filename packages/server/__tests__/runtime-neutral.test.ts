@@ -84,6 +84,7 @@ function arrayStore(): Server.SitepingStore {
         screenshotUrl: screenshotDataUrl ?? null,
         screenshotRegion: data.screenshotRegion ?? null,
         diagnostics: data.diagnostics ?? null,
+        context: data.context ?? null,
         resolvedAt: null,
         createdAt: now,
         updatedAt: now,

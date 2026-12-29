@@ -1545,6 +1545,61 @@ describe("launcher — annotation:complete integration", () => {
       instance.destroy();
     });
 
+    /** The payload one submit sends with `context` configured. */
+    async function submitWith(context: SitepingConfig["context"]) {
+      mockSendFeedback.mockResolvedValue(makeFeedbackResponse());
+      const instance = launch({ ...defaultConfig(), context });
+      capturedBus!.emit("annotation:complete", makeAnnotationCompleteData());
+      await vi.waitFor(() => {
+        expect(mockSendFeedback).toHaveBeenCalledOnce();
+      });
+      instance.destroy();
+      return mockSendFeedback.mock.calls[0]![0];
+    }
+
+    it("sends the host's context: an object, or what a function returns at submit", async () => {
+      expect((await submitWith({ version: "4.2.0" })).context).toEqual({ version: "4.2.0" });
+
+      mockSendFeedback.mockClear();
+      let tenant = "at-init";
+      const context = () => ({ tenant });
+      const sent = submitWith(() => context());
+      tenant = "at-submit";
+      expect((await sent).context).toEqual({ tenant: "at-submit" });
+    });
+
+    it("sends a null context without one, or when the function returns none", async () => {
+      expect((await submitWith(undefined)).context).toBeNull();
+      mockSendFeedback.mockClear();
+      expect((await submitWith(() => null)).context).toBeNull();
+    });
+
+    it.each<[string, () => unknown]>([
+      [
+        "throws",
+        () => {
+          throw new Error("boom");
+        },
+      ],
+      ["returns an array", () => ["4.2.0"]],
+      ["returns a string", () => "4.2.0"],
+      ["returns a bigint JSON can't hold", () => ({ id: 1n })],
+      [
+        "returns a cycle",
+        () => {
+          const cycle: Record<string, unknown> = {};
+          cycle.self = cycle;
+          return cycle;
+        },
+      ],
+    ])("sends the feedback without its context when the function %s, with a console warning", async (_, context) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+      expect((await submitWith(context as SitepingConfig["context"])).context).toBeNull();
+      expect(warn.mock.calls.flat().join(" ")).toContain("[siteping] `context` left out of the feedback");
+      warn.mockRestore();
+    });
+
     it("does NOT add a marker when the response.url falls outside the current scope", async () => {
       // The server may persist a feedback the widget submitted, but the
       // panel.refresh() that follows could resolve to a different page (race

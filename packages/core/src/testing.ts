@@ -15,6 +15,7 @@
  */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import type { FeedbackContext } from "./feedback-context.js";
 import { toStorableText } from "./text.js";
 import type { CommentCreateInput, DiagnosticsSnapshot, FeedbackCreateInput, SitepingStore } from "./types.js";
 import {
@@ -22,6 +23,7 @@ import {
   isStoreLimit,
   isStoreNotFound,
   isStorePersistence,
+  isStoreValueTooLong,
   MAX_COMMENTS_PER_FEEDBACK,
 } from "./types.js";
 
@@ -560,6 +562,42 @@ export function testSitepingStore(
         }
       });
 
+      it("context comes back as the object that was sent, and as null when omitted (when kept)", async () => {
+        // Keys that a store's client, a JSON column or an object copy may read
+        // as an instruction of its own.
+        const context = JSON.parse(
+          `{"version":"4.2.0","build":1204,"ratio":0.5,"beta":false,"tenant":null,"flags":["a",{"b":[]}],"nested":{"ü":"é \\"quoted\\""},
+            "$type":"DateTime","set":{"value":1},"__proto__":{"admin":true},"constructor":"x","":"empty key"}`,
+        ) as FeedbackContext;
+        const created = await store.createFeedback(createInput({ clientId: "with-context", context }));
+        // Optional on the record: a store may leave it out.
+        if (created.context === undefined) return;
+        const without = await store.createFeedback(createInput({ clientId: "without-context" }));
+        const empty = await store.createFeedback(createInput({ clientId: "empty-context", context: {} }));
+
+        for (const record of [created, ...(await reread("with-context"))]) {
+          expect(record?.context).toEqual(context);
+          expect(Object.keys(record?.context ?? {}).sort()).toEqual(Object.keys(context).sort());
+        }
+        for (const record of [without, ...(await reread("without-context"))]) {
+          expect(record?.context).toBeNull();
+        }
+        for (const record of [empty, ...(await reread("empty-context"))]) {
+          expect(record?.context).toEqual({});
+        }
+      });
+
+      it("refuses a context of several megabytes, or nested thousands of levels deep (when kept)", async () => {
+        const probe = await store.createFeedback(createInput({ clientId: "probe", context: { version: "1" } }));
+        if (probe.context === undefined) return;
+        const deep = JSON.parse(`{"a":${"[".repeat(100_000)}${"]".repeat(100_000)}}`) as FeedbackContext;
+
+        for (const [clientId, context] of Object.entries({ large: { log: "x".repeat(4_000_000) }, deep })) {
+          await expect(store.createFeedback(createInput({ clientId, context }))).rejects.toSatisfy(isStoreValueTooLong);
+          expect(await store.findByClientId(clientId)).toBeNull();
+        }
+      });
+
       it("an update's status and resolvedAt are visible on re-read", async () => {
         const created = await store.createFeedback(createInput({ clientId: "update-me" }));
         const resolvedAt = new Date("2026-01-15T10:00:00.000Z");
@@ -615,8 +653,14 @@ export function testSitepingStore(
             message,
             annotations: [{ ...MINIMAL_ANNOTATION, textSnippet: "Pay\u0000", neighborText: "\uDE00 next" }],
             diagnostics,
+            context: { "key \u0000": "value \uD83D" },
           }),
         );
+        const [contextEntry] = Object.entries(created.context ?? {});
+        if (contextEntry) {
+          expectSentOrReplaced(contextEntry[0], "key \u0000");
+          expectSentOrReplaced(contextEntry[1] as string, "value \uD83D");
+        }
 
         expectSentOrReplaced(created.clientId, clientId);
         expectSentOrReplaced(created.message, message);
@@ -631,6 +675,7 @@ export function testSitepingStore(
         expect(found?.message).toBe(created.message);
         expect(found?.annotations).toEqual(created.annotations);
         expect(found?.diagnostics).toEqual(created.diagnostics);
+        expect(found?.context).toEqual(created.context);
         for (const search of ["a\u0000b", "\uD83D"]) {
           const { feedbacks } = await store.getFeedbacks({ projectName: "test-project", search });
           expect(feedbacks.map((f) => f.id)).toEqual([created.id]);

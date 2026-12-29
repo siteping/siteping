@@ -7,6 +7,7 @@ import {
   isStoreDuplicate,
   isStoreNotFound,
   isStorePersistence,
+  isStoreValueTooLong,
   SCREENSHOT_DELETE_CONCURRENCY,
   type ScreenshotStorage,
 } from "@siteping/core";
@@ -1161,6 +1162,27 @@ for (const dialect of dialects) {
       const found = await store.getFeedbacks({ projectName: "site", search: "CHECKOUT BUTTON" });
 
       expect(found.total).toBe(1);
+    });
+
+    it("refuses a context over `maxContextBytes`, 16 KiB by default, before it stores anything", async () => {
+      const large = feedbackInput({ context: { log: "x".repeat(16 * 1024) } });
+      const uploads: string[] = [];
+      const screenshotStorage: ScreenshotStorage = {
+        upload: async (dataUrl) => {
+          uploads.push(dataUrl);
+          return { url: "https://cdn.example.com/s.jpg" };
+        },
+      };
+      const store = database.createStore({ logger, screenshotStorage });
+
+      await expect(
+        store.createFeedback({ ...large, screenshotDataUrl: "data:image/jpeg;base64,/9j/4AAQ" }),
+      ).rejects.toSatisfy(isStoreValueTooLong);
+      expect(uploads).toEqual([]);
+      expect(await store.findByClientId(large.clientId)).toBeNull();
+      const raised = await database.createStore({ logger, maxContextBytes: 32 * 1024 }).createFeedback(large);
+      expect((await store.findByClientId(large.clientId))?.context).toEqual(large.context);
+      expect(raised.context).toEqual(large.context);
     });
 
     describe("with text holding NUL or an unpaired surrogate, which PostgreSQL cannot store", () => {

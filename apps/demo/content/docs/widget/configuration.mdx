@@ -57,9 +57,33 @@ function mountFeedback(config: SitepingHttpConfig) { /* endpoint guaranteed */ }
 | `enableScreenshot` | `boolean` | `false` | Capture a JPEG of the annotated area on submit — see [Screenshots](/docs/widget/screenshots) |
 | `enableRightClickComment` | `boolean` | `false` | Right-click anywhere to comment instantly — see [Right-click comments](/docs/widget/right-click) |
 | `captureDiagnostics` | `boolean` or object | `false` | Attach recent console entries (max 50) and failed network requests (max 20, URL recorded without credentials, query string or hash) to each feedback. `true` enables both; an object picks channels and lower limits (`maxConsoleEntries` / `maxNetworkEntries` — larger values are clamped to 50 / 20, the server's caps) |
+| `context` | object or `() => object` | — | Data of your own to store with each feedback: app version, tenant, feature flags — see [Application context](#application-context) |
 | `deepLink` | `boolean` or `{ param?: string }` | `false` | On first load, focus the feedback referenced by `?siteping=<id>` (or your custom param) and open its detail view, thread included, in the panel. Initial load only — for route changes, call `focusFeedback()` |
 | `identity` | `{ name, email }` | — | Pre-fill author fields from the host app's session (e.g. SSO, or [Better Auth](/docs/server#recipe-better-auth)): skips the identity modal, never persisted to localStorage. It does not authenticate API requests — a server [`access`](/docs/server#custom-access) policy does, from your session cookie on the same origin or a bearer token sent with `headers`. `useSiteping` follows re-renders: after a sign-in or a sign-out, the next feedback or reply goes out as the new account. With `initSiteping`, `destroy()` and init again |
 | `panelActions` | array | — | Your own buttons and links in the feedback detail view — create a ticket, open it in your tracker. See [Panel actions](/docs/widget/panel-actions) |
+
+## Application context
+
+`context` attaches what the URL doesn't say about your application to each feedback: any JSON object.
+
+```ts
+initSiteping({
+  endpoint: "/api/siteping",
+  projectName: "my-app",
+  context: () => ({
+    version: APP_VERSION,
+    tenant: session.tenant.slug,
+    flags: { newCheckout: flags.isEnabled("new-checkout") },
+  }),
+});
+```
+
+- **An object or a function.** The function is called when a feedback is sent, so it describes the page at that moment. With `useSiteping`, a plain object follows re-renders too.
+- **Copied through JSON**, so what JSON can't hold is lost: functions and `undefined` are dropped, a `Date` becomes a string.
+- **Never in the way of a feedback.** When the function throws, or the value isn't an object JSON can hold, the feedback goes out without it and the console gets a warning. An object over the store's limit, 16 KiB by default, is different: the store refuses the whole feedback.
+- **Your server has the last word, and keeps nothing by default.** Say which keys to store with its `context` option: see [filtering the context](/docs/server#filter-the-application-context). With a client-side `store`, the context is stored as it is. It needs a server of protocol 2 or later; an earlier one ignores the field.
+
+The widget and the dashboard don't display it. It is in the record: the API's responses, your hooks, the `generic` webhooks and your database. Whoever may list feedback may read it, so put no secret in it.
 
 ## Reviewer mode
 

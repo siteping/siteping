@@ -116,6 +116,7 @@ describe("wire types derived from record types", () => {
     expectTypeOf<keyof FeedbackResponse>().toEqualTypeOf<Exclude<keyof FeedbackRecord, "clientId"> | "permissions">();
     // Non-date fields pass through untouched.
     expectTypeOf<FeedbackResponse["screenshotRegion"]>().toEqualTypeOf<FeedbackRecord["screenshotRegion"]>();
+    expectTypeOf<FeedbackResponse["context"]>().toEqualTypeOf<FeedbackRecord["context"]>();
   });
 
   it("serializes the thread and strips each comment's clientId too", () => {

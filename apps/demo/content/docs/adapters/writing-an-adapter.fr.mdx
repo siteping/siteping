@@ -110,6 +110,35 @@ Les handlers et le dashboard déduisent leur comportement de ces erreurs : levez
 
 Les gardes correspondantes sont fournies : `isStoreNotFound`, `isStoreDuplicate`, `isStoreLimit`, `isStoreValueTooLong`, `isStorePersistence`. Utilisez-les plutôt qu'`instanceof` quand vous rattrapez une erreur au-delà d'une frontière de package — chaque package embarque sa propre copie des classes, donc `instanceof` peut échouer sur une erreur levée par un autre. Ces gardes reconnaissent aussi les codes `P2025` et `P2002` de Prisma. Chaque package de store — ce kit, `adapter-prisma`, `adapter-memory`, `adapter-localstorage` et les deux entrées d'`adapter-drizzle` — réexporte les mêmes cinq classes et les mêmes cinq gardes.
 
+### Limiter le contexte
+
+Le `context` que reçoit un store est déjà filtré : `createSitepingHandler` n'en garde que ce que laisse passer son [option `context`](/fr/docs/server#filtrer-le-contexte-applicatif). Enregistrez-le tel quel. Seul le store borne sa taille : vérifiez-la avant d'écrire quoi que ce soit :
+
+```ts
+import { createContextGuard, type FeedbackCreateInput } from "@siteping/adapter-kit";
+
+const checkContext = createContextGuard(options.maxContextBytes); // 16 Kio si undefined
+
+async function createFeedback(data: FeedbackCreateInput) {
+  checkContext(data.context); // lève StoreValueTooLongError : un 422
+  // …
+}
+```
+
+La garde compte les octets du JSON sérialisé et refuse plus de 64 niveaux d'imbrication, qui feraient déborder la pile de ce qui le sérialise ensuite. `createCollectionStore` le fait pour vous, et prend `maxContextBytes` avec son backend. Si votre base n'a pas de type JSON, enregistrez le contexte tel que `JSON.stringify` l'écrit, et n'utilisez jamais ses clés comme noms de colonnes ou opérateurs de requête.
+
+Si vous appelez plutôt le store depuis votre propre route HTTP, rien n'a filtré le contexte du client. Faites-le là, avec le schéma que vous donneriez au handler :
+
+```ts
+import { createContextFilter } from "@siteping/adapter-kit";
+
+const filterContext = createContextFilter(z.object({ version: z.string().max(50) }), { onInvalid: console.error });
+
+await store.createFeedback({ ...input, context: await filterContext(body.context) }); // null s'il est invalide
+```
+
+Un store qui ne garde pas le contexte omet le champ de ses enregistrements, et la suite saute ces cas.
+
 ### Les sémantiques de requête à respecter
 
 `getFeedbacks` prend un `FeedbackQuery` et renvoie `{ feedbacks, total }`, où `total` est le compte **avant** pagination. Le comportement vérifié par la suite :

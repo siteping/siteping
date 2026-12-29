@@ -26,6 +26,15 @@ export {
   StoreValueTooLongError,
 } from "@siteping/core";
 
+export interface MemoryStoreOptions {
+  /**
+   * Largest `context` a feedback may carry, in bytes of serialized JSON:
+   * 16 KiB by default, `Infinity` for no limit. A larger one is refused with
+   * `StoreValueTooLongError`.
+   */
+  maxContextBytes?: number | undefined;
+}
+
 /**
  * In-memory `SitepingStore` implementation.
  *
@@ -53,15 +62,20 @@ export class MemoryStore implements SitepingStore {
   private feedbacks: FeedbackRecord[] = [];
   private idCounter = 1;
 
-  private readonly engine = createCollectionStore({
-    load: () => this.feedbacks,
-    persist: (next) => {
-      this.feedbacks = next;
-    },
-    generateId: () => `mem-${this.idCounter++}-${Date.now().toString(36)}`,
-    // Records live in memory: comment dates stay Dates.
-    comments: true,
-  });
+  private readonly engine;
+
+  constructor(options?: MemoryStoreOptions) {
+    this.engine = createCollectionStore({
+      load: () => this.feedbacks,
+      persist: (next) => {
+        this.feedbacks = next;
+      },
+      generateId: () => `mem-${this.idCounter++}-${Date.now().toString(36)}`,
+      // Records live in memory: comment dates stay Dates.
+      comments: true,
+      maxContextBytes: options?.maxContextBytes,
+    });
+  }
 
   /** Throws `StoreDuplicateError` when a feedback with the same `clientId` exists. */
   createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord> {

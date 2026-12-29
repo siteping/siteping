@@ -9,7 +9,11 @@ import type { PgSitepingStoreOptions, SitepingPgTables } from "../src/pg/index.j
 // (tie-break of "newest first" — SQLite uses its implicit `rowid`), `position`
 // on annotations (submission order) and comments (posting order), and
 // `messageSearch` on feedbacks (Unicode-lowercased message searched).
-type FeedbackRow = Omit<FeedbackRecord, "annotations" | "comments">;
+// A field the contract leaves optional, for stores that don't keep it, always
+// has its column here: a row holds a value or `null`, never `undefined`.
+type FeedbackRow = {
+  [Field in Exclude<keyof FeedbackRecord, "annotations" | "comments">]-?: Exclude<FeedbackRecord[Field], undefined>;
+};
 
 test("PostgreSQL tables match the core records", () => {
   type FeedbackSelect = SitepingPgTables["sitepingFeedbacks"]["$inferSelect"];

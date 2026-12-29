@@ -110,6 +110,35 @@ Handlers and the dashboard read behavior off these errors, so throw the kit's cl
 
 Matching guards ship alongside: `isStoreNotFound`, `isStoreDuplicate`, `isStoreLimit`, `isStoreValueTooLong`, `isStorePersistence`. Use them instead of `instanceof` when you catch across package boundaries — every package bundles its own copy of the classes, so `instanceof` can fail on an error thrown by another one. The guards also recognize Prisma's `P2025` and `P2002` codes. Every store package — this kit, `adapter-prisma`, `adapter-memory`, `adapter-localstorage` and both `adapter-drizzle` entries — re-exports the same five classes and five guards.
 
+### Limit the context
+
+The `context` a store gets is already filtered: `createSitepingHandler` keeps only what its [`context` option](/docs/server#filter-the-application-context) lets through. Save it as it is. Only the store bounds its size, so check that before you write anything:
+
+```ts
+import { createContextGuard, type FeedbackCreateInput } from "@siteping/adapter-kit";
+
+const checkContext = createContextGuard(options.maxContextBytes); // 16 KiB when undefined
+
+async function createFeedback(data: FeedbackCreateInput) {
+  checkContext(data.context); // throws StoreValueTooLongError: a 422
+  // …
+}
+```
+
+The guard counts the bytes of the serialized JSON and refuses more than 64 levels of nesting, which would overflow the stack of whatever serializes it next. `createCollectionStore` does this for you, and takes `maxContextBytes` with its backend. Where your database has no JSON type, store the context as `JSON.stringify` writes it, and never use its keys as column names or query operators.
+
+If you call the store from an HTTP route of your own instead, nothing has filtered the client's context. Do it there, with the same schema you would hand the handler:
+
+```ts
+import { createContextFilter } from "@siteping/adapter-kit";
+
+const filterContext = createContextFilter(z.object({ version: z.string().max(50) }), { onInvalid: console.error });
+
+await store.createFeedback({ ...input, context: await filterContext(body.context) }); // null when invalid
+```
+
+A store that doesn't keep the context leaves the field out of its records, and the suite skips those cases.
+
 ### Query semantics to match
 
 `getFeedbacks` takes a `FeedbackQuery` and returns `{ feedbacks, total }`, where `total` is the count **before** pagination. The behavior the suite checks:

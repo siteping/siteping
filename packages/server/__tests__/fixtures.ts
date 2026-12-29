@@ -1,3 +1,5 @@
+import { createCollectionStore, type FeedbackRecord, type SitepingStore } from "@siteping/core";
+
 export const validAnnotation = {
   anchor: {
     cssSelector: "div.main > section:nth-child(2)",
@@ -35,3 +37,17 @@ export const validPayloadNoAnnotations = {
   ...validPayload,
   annotations: [] as typeof validPayload.annotations,
 };
+
+/** An in-memory store that refuses a `context` over `maxContextBytes`. */
+export function createContextLimitedStore(maxContextBytes: number): SitepingStore {
+  let feedbacks: FeedbackRecord[] = [];
+  let counter = 0;
+  return createCollectionStore({
+    load: () => feedbacks,
+    persist: (next) => {
+      feedbacks = next;
+    },
+    generateId: () => `limited-${++counter}`,
+    maxContextBytes,
+  });
+}

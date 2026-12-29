@@ -12,7 +12,9 @@
  * `bun run check` until it is listed here, with that decision.
  *
  * `screenshotRegion` and `diagnostics` go out as stored: the handler writes
- * them after its validation, which drops the keys it does not know.
+ * them after its validation, which drops the keys it does not know. So does
+ * `context`, whose keys are the application's own: the `context` option
+ * decides which are stored, `presentFeedback` which a requester gets.
  */
 
 import type { AnnotationRecord, CommentRecord, FeedbackRecord } from "@siteping/core";
@@ -48,6 +50,7 @@ const FEEDBACK_FIELDS = {
   screenshotUrl: true,
   screenshotRegion: true,
   diagnostics: true,
+  context: true,
 } as const satisfies FieldList<FeedbackOwnFields>;
 
 const ANNOTATION_FIELDS = {

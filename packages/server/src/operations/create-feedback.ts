@@ -8,6 +8,7 @@ import {
   type SitepingStore,
 } from "@siteping/core";
 import { ERROR_MESSAGES, MAX_ANNOTATIONS_PER_FEEDBACK } from "../constants.js";
+import type { FilterContext } from "../context.js";
 import type { Notify } from "../notify.js";
 import type { SitepingHandlerBaseOptions, SitepingLifecycleHooks } from "../options.js";
 import type { Pipeline, Scope } from "../pipeline.js";
@@ -17,6 +18,7 @@ interface CreateFeedbackDependencies<Principal> {
   store: SitepingStore;
   pipeline: Pipeline<Principal>;
   notify: Notify<Principal>;
+  filterContext: FilterContext<Principal>;
   beforeCreate: SitepingHandlerBaseOptions<Principal>["beforeCreate"];
   onCreated: SitepingLifecycleHooks<Principal>["onCreated"];
 }
@@ -47,6 +49,7 @@ function toCreateInput(data: FeedbackPayload): FeedbackCreateInput {
     screenshotDataUrl: data.screenshotDataUrl ?? null,
     screenshotRegion: data.screenshotRegion ?? null,
     diagnostics: data.diagnostics ?? null,
+    context: data.context ?? null,
   };
 }
 
@@ -55,6 +58,7 @@ export function createFeedbackOperation<Principal>({
   store,
   pipeline,
   notify,
+  filterContext,
   beforeCreate,
   onCreated,
 }: CreateFeedbackDependencies<Principal>) {
@@ -100,7 +104,11 @@ export function createFeedbackOperation<Principal>({
 
     let input: FeedbackCreateInput;
     try {
-      const validated = toCreateInput(payload.value);
+      const { context = null, ...payloadInput } = toCreateInput(payload.value);
+      const validated: FeedbackCreateInput = {
+        ...payloadInput,
+        context: await filterContext(scope, context, payload.value.projectName),
+      };
       input = beforeCreate ? await beforeCreate(validated, scope.context) : validated;
       const refusal = await pipeline.authorize(scope, { action: "create", projectName: input.projectName });
       if (refusal) return refusal;

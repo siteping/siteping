@@ -461,9 +461,10 @@ describe("syncPrismaModels", () => {
     expect(output).toMatch(/clientId\s+String\s+@unique/);
     // Optional field: resolvedAt DateTime?
     expect(output).toMatch(/resolvedAt\s+DateTime\?/);
-    // Optional Json fields: screenshotRegion + diagnostics
+    // Optional Json fields: screenshotRegion, diagnostics, context
     expect(output).toMatch(/screenshotRegion\s+Json\?/);
     expect(output).toMatch(/diagnostics\s+Json\?/);
+    expect(output).toMatch(/context\s+Json\?/);
     // createdAt with @default(now())
     expect(output).toMatch(/createdAt\s+DateTime\s+@default\(now\(\)\)/);
   });
@@ -538,7 +539,7 @@ describe("syncPrismaModels", () => {
       writeFileSync(schemaPath, source);
 
       const message =
-        "SQL Server is not supported: Prisma's SQL Server connector has no Json type, which SitepingFeedback.screenshotRegion and SitepingFeedback.diagnostics use.";
+        "SQL Server is not supported: Prisma's SQL Server connector has no Json type, which SitepingFeedback.screenshotRegion, SitepingFeedback.diagnostics, and SitepingFeedback.context use.";
       expect(() => syncPrismaModels(schemaPath)).toThrow(message);
       expect(() => diffPrismaSchema(schemaPath)).toThrow(message);
       expect(readFileSync(schemaPath, "utf-8")).toBe(source);
@@ -676,6 +677,7 @@ describe("syncPrismaModels", () => {
         widened("SitepingFeedback", "url"),
         widened("SitepingFeedback", "urlPattern"),
         widened("SitepingFeedback", "screenshotUrl", "@db.Text → @db.MediumText"),
+        { model: "SitepingFeedback", field: "context", action: "added", detail: "Json?" },
         widened("SitepingFeedback", "userAgent"),
         widened("SitepingFeedback", "authorName"),
         widened("SitepingFeedback", "authorEmail"),
@@ -690,7 +692,9 @@ describe("syncPrismaModels", () => {
       expect(syncPrismaModels(schemaPath).changes).toEqual([]);
       writeFileSync(schemaPath, MYSQL_SCHEMA);
       syncPrismaModels(schemaPath);
-      expect(upgraded).toBe(readFileSync(schemaPath, "utf-8"));
+      // But for the place of an added column, which goes after the columns already there.
+      const lines = (schema: string) => schema.split("\n").sort();
+      expect(lines(upgraded)).toEqual(lines(readFileSync(schemaPath, "utf-8")));
     });
 
     it("keeps a prefix length already set, and the column's other options", () => {

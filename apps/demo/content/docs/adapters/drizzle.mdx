@@ -58,6 +58,8 @@ Three tables, `siteping_feedbacks`, `siteping_annotations` and `siteping_comment
 
 Column types follow the dialect: on PostgreSQL, JSON fields are `jsonb` and timestamps are `timestamptz(3)`; on libSQL, JSON fields are stored as text and timestamps as epoch milliseconds.
 
+**Upgrading.** The feedback table gained a nullable `context` column, for the [application context](/docs/widget/configuration#application-context). The store reads and writes every column of its tables, so generate and apply the migration **before** you deploy the new version: without the column, every request fails.
+
 A JavaScript string can hold a NUL character, or half of a surrogate pair — text cut inside an emoji ends with one. PostgreSQL stores neither, so the store replaces each with U+FFFD, the Unicode replacement character, in everything it writes, on both dialects, and a record reads back exactly as it was returned. Search terms, filters and ids get the same replacement, so they find what was stored for them.
 
 ### Custom table names
@@ -134,6 +136,7 @@ Both factories take the same options:
 | `screenshotStorage` | `ScreenshotStorage` | — | Upload screenshots elsewhere and store only the URL — see [screenshots](#screenshots) |
 | `logger` | `{ warn(message, context) }` | none — events are dropped | Degraded-but-non-fatal events: a failed upload (the feedback is saved without its screenshot), a failed cleanup, inline screenshots. The store never picks a logging backend itself — pass your application's logger, or `console`, the same one the server's `logger` takes. One that throws or rejects never fails the store |
 | `now` | `() => Date` | the system clock | Clock for `createdAt` of new feedbacks and comments, and `updatedAt` on status updates — inject one for tests or a controlled time source |
+| `maxContextBytes` | `number` | `16384` | Largest [`context`](/docs/server#filter-the-application-context) a feedback may carry, in bytes of JSON; `Infinity` for no limit. A larger one is refused before any database call: a `422` over HTTP |
 
 ## Screenshots
 

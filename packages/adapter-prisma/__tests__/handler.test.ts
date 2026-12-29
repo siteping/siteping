@@ -1,6 +1,6 @@
 import { buildFeedbackRecord, type SitepingStore } from "@siteping/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createSitepingHandler } from "../src/index.js";
+import { createSitepingHandler, PrismaStore } from "../src/index.js";
 import { validAnnotation, validPayloadNoAnnotations } from "./fixtures.js";
 
 // NOTE: the type-level regression guard for #99 (delegate bivariance) lives in
@@ -94,7 +94,7 @@ describe("createSitepingHandler", () => {
       const res = await createSitepingHandler({ prisma, logger }).POST(req);
 
       expect(res.status).toBe(422);
-      expect(await res.json()).toEqual({ error: "A value is too long for this server's database" });
+      expect(await res.json()).toEqual({ error: "A value is too long for this server to store" });
       expect(logger.error).toHaveBeenCalledWith("[siteping] A value is too long for the store", expect.anything());
     });
 
@@ -283,6 +283,56 @@ describe("createSitepingHandler", () => {
       expect(res.status).toBe(201);
       const createArg = prisma.sitepingFeedback.create.mock.calls[0]?.[0] as { data: Record<string, unknown> };
       expect(createArg.data).not.toHaveProperty("screenshotRegion");
+    });
+
+    describe("context", () => {
+      const context = { version: "4.2.0", flags: ["beta"] };
+      const post = (options: Parameters<typeof createSitepingHandler>[0], body: object) =>
+        createSitepingHandler({ context: "unchecked", ...options }).POST(
+          new Request("http://localhost/api/siteping", {
+            method: "POST",
+            body: JSON.stringify({ ...validPayloadNoAnnotations, ...body }),
+          }),
+        );
+      const written = () =>
+        prisma.sitepingFeedback.create.mock.calls.map(([args]) => (args as { data: Record<string, unknown> }).data);
+      /** The delegate of a client generated from a schema with a `context` column. */
+      const synced = () => ({ sitepingFeedback: { ...prisma.sitepingFeedback, fields: { context: {} } } });
+
+      it("passes it into Prisma create, and leaves the column out when the payload has none", async () => {
+        expect((await post({ prisma: synced() }, { context })).status).toBe(201);
+        expect((await post({ prisma: synced() }, {})).status).toBe(201);
+
+        expect(written()[0]?.context).toEqual(context);
+        expect(written()[1]).not.toHaveProperty("context");
+      });
+
+      it.each([undefined, { diagnostics: {} }])(
+        "saves the feedback without it when the client lacks the column (fields: %j), warning once",
+        async (fields) => {
+          const logger = { error: vi.fn(), warn: vi.fn() };
+          const store = new PrismaStore(
+            { sitepingFeedback: { ...prisma.sitepingFeedback, fields } },
+            { logger, caseInsensitiveSearch: false },
+          );
+
+          expect((await post({ store }, { context })).status).toBe(201);
+          expect((await post({ store }, { context, clientId: "second" })).status).toBe(201);
+
+          expect(written()[0]).not.toHaveProperty("context");
+          expect(logger.warn).toHaveBeenCalledOnce();
+          expect(logger.warn.mock.calls[0]?.[0]).toMatch(/no `SitepingFeedback.context` column/);
+        },
+      );
+
+      it("refuses one over `maxContextBytes` with a 422, before Prisma is called", async () => {
+        const logger = { error: vi.fn(), warn: vi.fn() };
+        const large = { context: { log: "x".repeat(20_000) } };
+
+        expect((await post({ prisma: synced(), logger }, large)).status).toBe(422);
+        expect(prisma.sitepingFeedback.create).not.toHaveBeenCalled();
+        expect((await post({ prisma: synced(), maxContextBytes: 32_768 }, large)).status).toBe(201);
+      });
     });
 
     it("returns 400 for an invalid screenshotRegion", async () => {

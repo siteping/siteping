@@ -46,6 +46,7 @@ describe("isSitepingConfigError", () => {
       | "CONFIG_STORE_MISSING"
       | "CONFIG_MAX_BODY_BYTES_INVALID"
       | "CONFIG_OWNERSHIP_CHECK_MISSING"
+      | "CONFIG_CONTEXT_INVALID"
       | "CONFIG_WEBHOOK_TIMEOUT_INVALID"
       | "CONFIG_API_KEY_REQUIRED"
     >();

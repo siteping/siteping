@@ -22,6 +22,7 @@ Types:
 
 ```ts
 export class MemoryStore implements SitepingStore {
+    constructor(options?: MemoryStoreOptions);
     addComment(feedbackId: string, data: CommentCreateInput): Promise<CommentRecord>;
     addCommentIfAbsent(feedbackId: string, data: CommentCreateInput): Promise<CommentCreateOutcome>;
     clear(): void;
@@ -37,6 +38,10 @@ export class MemoryStore implements SitepingStore {
     private idCounter;
     updateFeedback(id: string, data: FeedbackUpdateInput): Promise<FeedbackRecord>;
     verifyProjectOwnership(id: string, projectName: string): Promise<boolean>;
+}
+
+export interface MemoryStoreOptions {
+    maxContextBytes?: number | undefined;
 }
 
 export interface SitepingStore {
@@ -215,11 +220,16 @@ const FEEDBACK_TYPES: readonly [
     "other"
 ];
 
+type FeedbackContext = {
+    [key: string]: JsonValue;
+};
+
 interface FeedbackCreateInput {
     annotations: AnnotationCreateInput[];
     authorEmail: string;
     authorName: string;
     clientId: string;
+    context?: FeedbackContext | null | undefined;
     diagnostics?: DiagnosticsSnapshot | null | undefined;
     message: string;
     projectName: string;
@@ -261,6 +271,7 @@ interface FeedbackRecord {
     authorName: string;
     clientId: string;
     comments?: CommentRecord[] | undefined;
+    context?: FeedbackContext | null | undefined;
     createdAt: Date;
     diagnostics: DiagnosticsSnapshot | null;
     id: string;
@@ -288,6 +299,10 @@ type FeedbackUpdateInput = {
 } | {
     resolvedAt: null;
     status: OpenFeedbackStatus;
+};
+
+type JsonValue = JsonValue[] | boolean | null | number | string | {
+    [key: string]: JsonValue;
 };
 
 interface NetworkDiagnosticEntry {

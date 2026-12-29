@@ -1,6 +1,9 @@
 import type {
   CommentPayload,
   CommentRecord,
+  FeedbackContext,
+  FeedbackContextOutput,
+  FeedbackContextSchema,
   FeedbackCreateInput,
   FeedbackRecord,
   SitepingLogger,
@@ -31,6 +34,28 @@ export interface SitepingProjectContext {
   /** Project of the records the response carries, or of the thread a comment joins. */
   projectName: string;
 }
+
+/**
+ * What `createSitepingHandler` keeps of the `context` a client sends — see
+ * its `context` option.
+ *
+ * - A **schema** (zod, valibot or any other Standard Schema): its output is
+ *   stored. `z.object` strips the keys it doesn't declare.
+ * - A **function**: what it returns is stored, `null` for nothing. It runs for
+ *   every submission, with `null` when the client sent no context, so it can
+ *   add values of the server's own.
+ * - **`"unchecked"`**: whatever JSON object the client sent.
+ */
+export type SitepingContextFilter<Principal> =
+  | FeedbackContextSchema
+  | {
+      // A method, so that it is compared like the other callbacks of the options.
+      filter(
+        clientContext: FeedbackContext | null,
+        context: SitepingRequestContext<Principal>,
+      ): FeedbackContextOutput | null | Promise<FeedbackContextOutput | null>;
+    }["filter"]
+  | "unchecked";
 
 /** What `SitepingAccessControl.authorize` decides about. */
 export interface SitepingAuthorizationContext<Principal> extends SitepingRequestContext<Principal> {
@@ -193,9 +218,25 @@ export interface SitepingHandlerBaseOptions<Principal> {
    */
   waitUntil?: ((promise: Promise<unknown>) => void) | undefined;
   /**
+   * What is kept of the `context` a client sends (`SitepingConfig.context` in
+   * the widget). Anyone who can post a feedback chooses its content, so
+   * **nothing is kept by default**: the first one dropped is reported through
+   * the logger's `warn`. See {@link SitepingContextFilter} for what it takes.
+   *
+   * A context the schema refuses, or a function that throws, is logged: the
+   * feedback is stored without its context. Runs before `beforeCreate`.
+   *
+   * @example
+   * ```ts
+   * context: z.object({ version: z.string().max(50) })
+   * ```
+   */
+  context?: SitepingContextFilter<Principal> | undefined;
+  /**
    * Rewrite the validated input before it is stored: impose the project or
    * the author from the session, redact secrets from free text, drop fields
-   * you do not keep. Runs before `access.authorize`, which sees the effective
+   * you do not keep. `input.context` holds what the `context` option kept, or
+   * null. Runs before `access.authorize`, which sees the effective
    * `projectName`. A throw answers a logged 500 and stores nothing.
    */
   beforeCreate?(
@@ -228,8 +269,9 @@ export interface SitepingHandlerBaseOptions<Principal> {
   /** Lifecycle side effects — see `SitepingLifecycleHooks`. */
   hooks?: SitepingLifecycleHooks<Principal>;
   /**
-   * Where unexpected failures are reported, through `error` — the one level
-   * the handler uses, so `{ error }` alone is enough. Defaults to
+   * Where unexpected failures are reported, through `error`; `{ error }` alone
+   * is enough. The one warning, a `context` dropped because the option of that
+   * name is missing, goes to `warn`, or to `console.warn` without it. Defaults to
    * `console.error`. A logger that throws, or returns a promise that rejects
    * (a log shipper down), falls back to `console.error`: it never fails the
    * request, nor leaves a rejection unhandled. adapter-prisma also hands it

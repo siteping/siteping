@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { isStoreValueTooLong } from "@siteping/core";
 import { testSitepingStore } from "@siteping/core/testing";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LocalStorageStore, StorePersistenceError } from "../src/index.js";
@@ -253,7 +254,8 @@ describe("LocalStorageStore specific", () => {
         ],
       });
       const raw = JSON.parse(localStorage.getItem("test_feedbacks")!) as Array<Record<string, unknown>>;
-      for (const key of ["urlPattern", "screenshotUrl", "screenshotRegion", "diagnostics"]) delete raw[0]![key];
+      for (const key of ["urlPattern", "screenshotUrl", "screenshotRegion", "diagnostics", "context"])
+        delete raw[0]![key];
       const annotations = raw[0]!.annotations as Array<Record<string, unknown>>;
       delete annotations[0]!.anchorKey;
       localStorage.setItem("test_feedbacks", JSON.stringify(raw));
@@ -266,6 +268,7 @@ describe("LocalStorageStore specific", () => {
       expect(revived.screenshotUrl).toBeNull();
       expect(revived.screenshotRegion).toBeNull();
       expect(revived.diagnostics).toBeNull();
+      expect(revived.context).toBeNull();
       expect(revived.annotations[0]!.anchorKey).toBeNull();
     });
 
@@ -385,6 +388,17 @@ describe("LocalStorageStore specific", () => {
       await store.createFeedback({ ...input, clientId: "c2" });
 
       expect(backup()).toEqual(["first-broken", "second-broken"]);
+    });
+
+    it("refuses a context over `maxContextBytes`, and keeps the stored feedbacks", async () => {
+      const limited = new LocalStorageStore({ key: "test_feedbacks", maxContextBytes: 20 });
+      await limited.createFeedback({ ...input, context: { version: "4.2.0" } });
+
+      await expect(
+        limited.createFeedback({ ...input, clientId: "c2", context: { version: "4.2.0-beta" } }),
+      ).rejects.toSatisfy(isStoreValueTooLong);
+      const { feedbacks } = await limited.getFeedbacks({ projectName: input.projectName });
+      expect(feedbacks.map((feedback) => feedback.context)).toEqual([{ version: "4.2.0" }]);
     });
 
     it("an existing backup that isn't a JSON array is kept as its first entry", async () => {

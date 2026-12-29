@@ -11,7 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_MAX_BODY_BYTES, MAX_VALIDATION_ISSUES } from "../src/constants.js";
 import { createSitepingHandler, type SitepingLogger, type SitepingStore } from "../src/index.js";
-import { validAnnotation, validPayloadNoAnnotations } from "./fixtures.js";
+import { createContextLimitedStore, validAnnotation, validPayloadNoAnnotations } from "./fixtures.js";
 
 const ENDPOINT = "http://localhost/api/siteping";
 const API_KEY = "a-secret-key";
@@ -53,7 +53,7 @@ describe("createSitepingHandler — any store", () => {
 
   it("stores every optional field a submission carries, and serves the page filters and pages", async () => {
     const store = new MemoryStore();
-    const handler = createSitepingHandler({ store });
+    const handler = createSitepingHandler({ store, context: "unchecked" });
     const now = "2026-09-29T10:00:00.000Z";
     const extras = {
       screenshotDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
@@ -62,6 +62,7 @@ describe("createSitepingHandler — any store", () => {
         console: [{ level: "error", timestamp: now, message: "boom" }],
         network: [{ url: "https://api.example.com/cart", method: "GET", status: 500, durationMs: 12, timestamp: now }],
       },
+      context: { version: "4.2.0", flags: { newCart: true }, roles: ["editor", null] },
     };
     const submit = async (clientId: string, url: string, urlPattern: string | null, more = {}) => {
       const body = { ...validPayloadNoAnnotations, clientId, url, urlPattern, ...more };
@@ -82,11 +83,46 @@ describe("createSitepingHandler — any store", () => {
       urlPattern: "/orders/:id",
       screenshotUrl: screenshotDataUrl,
     });
+    const [listed] = (await page("url=/orders/42")).feedbacks;
+    expect(listed?.context).toEqual(extras.context);
     expect((await page("url=/orders/42")).feedbacks.map((f) => f.url)).toEqual(["/orders/42"]);
     expect((await page("urlPattern=/orders/:id")).total).toBe(2);
     const [first, second] = [await page("page=1&limit=1"), await page("page=2&limit=1")];
     expect([first.total, first.feedbacks.length, second.feedbacks.length]).toEqual([3, 1, 1]);
     expect(second.feedbacks[0]?.id).not.toBe(first.feedbacks[0]?.id);
+  });
+
+  it.each([[["a"]], ["4.2.0"], [42], [true]])("refuses %j as a context: it must be an object", async (context) => {
+    const store = new MemoryStore();
+    const response = await createSitepingHandler({ store }).POST(
+      request("POST", { ...validPayloadNoAnnotations, context }),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ errors: [{ field: "context" }] });
+    expect(await store.findByClientId(validPayloadNoAnnotations.clientId)).toBeNull();
+  });
+
+  it("answers 422 to a context over the store's limit or nested too deep, and stores nothing", async () => {
+    const store = createContextLimitedStore(100);
+    const logger = { error: vi.fn() };
+    const handler = createSitepingHandler({ store, logger, context: "unchecked" });
+    const deep = `{"a":${"[".repeat(500_000)}${"]".repeat(500_000)}}`;
+    const { context: _, ...payload } = { ...validPayloadNoAnnotations, context: null };
+
+    for (const context of [JSON.stringify({ log: "x".repeat(100) }), deep]) {
+      const response = await handler.POST(
+        new Request(ENDPOINT, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: `${JSON.stringify(payload).slice(0, -1)},"context":${context}}`,
+        }),
+      );
+      expect(response.status).toBe(422);
+      expect(await response.json()).toEqual({ error: "A value is too long for this server to store" });
+    }
+    expect(logger.error).toHaveBeenCalledTimes(2);
+    expect(await store.findByClientId(payload.clientId)).toBeNull();
   });
 
   it("keeps a submission whose screenshot region has a key it does not know, and stores the region without it", async () => {

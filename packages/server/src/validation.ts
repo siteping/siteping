@@ -2,6 +2,7 @@ import type {
   AssertEqual,
   CommentDeletePayload,
   CommentPayload,
+  FeedbackContext,
   FeedbackPayload,
   FeedbackStatus,
   FeedbackType,
@@ -114,6 +115,11 @@ export const screenshotRegionSchema = z.object({
   hPct: z.number().min(0).max(1),
 });
 
+// Application-specific data: an object with any content, which came out of
+// `JSON.parse`, so its values are JSON and not walked here. The store bounds
+// its size and depth, after the handler's `context` option decided what to keep.
+const contextSchema = z.record(z.string(), z.unknown()) as unknown as zod.z.ZodType<FeedbackContext>;
+
 // Restrict to URL-safe identifiers. The widget generates UUIDs (or a
 // Date+Math.random fallback), both of which match. Anything outside this
 // alphabet — `..`, `/`, NUL, etc. — would be a path-traversal vector wherever
@@ -167,6 +173,8 @@ export const feedbackCreateSchema = z.object({
   // this when `captureDiagnostics` is enabled; null + omitted are both
   // accepted so existing clients keep working unchanged.
   diagnostics: diagnosticsSchema.nullable().optional(),
+  // Optional application-specific data of the host (`SitepingConfig.context`).
+  context: contextSchema.nullable().optional(),
 });
 
 // The id of a record a request names: one the store generated (a cuid, a

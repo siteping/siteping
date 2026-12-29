@@ -126,6 +126,7 @@ const _SITEPING_MODELS = {
       screenshotUrl: { type: "String", optional: true, nativeType: "Text", maxLength: 1_500_000 },
       screenshotRegion: { type: "Json", optional: true },
       diagnostics: { type: "Json", optional: true },
+      context: { type: "Json", optional: true },
       viewport: { type: "String", maxLength: 50 },
       userAgent: { type: "String", maxLength: 500 },
       authorName: { type: "String", maxLength: IDENTITY_FIELD_MAX_LENGTH },

@@ -5,6 +5,7 @@ import {
   type CommentCreateOutcome,
   type CommentRecord,
   clampPagination,
+  createContextGuard,
   type FeedbackCreateInput,
   type FeedbackCreateOutcome,
   type FeedbackPage,
@@ -86,6 +87,12 @@ export interface DrizzleStoreOptions {
    * `updatedAt` of status updates. Defaults to the system clock.
    */
   now?: (() => Date) | undefined;
+  /**
+   * Largest `context` a feedback may carry, in bytes of serialized JSON:
+   * 16 KiB by default, `Infinity` for no limit. A larger one is refused with
+   * `StoreValueTooLongError`, which the server answers with a 422.
+   */
+  maxContextBytes?: number | undefined;
 }
 
 /** Logger of stores created without one: drops every event, leaving the logging policy to the host application. */
@@ -167,6 +174,7 @@ export class DrizzleSitepingStore implements DrizzleStore {
   private readonly screenshotStorage: ScreenshotStorage | undefined;
   private readonly logger: DrizzleStoreLogger;
   private readonly now: () => Date;
+  private readonly checkContext: ReturnType<typeof createContextGuard>;
   private inlineScreenshotWarned = false;
 
   constructor(gateway: SitepingSqlGateway, options: DrizzleStoreOptions = {}) {
@@ -174,6 +182,7 @@ export class DrizzleSitepingStore implements DrizzleStore {
     this.screenshotStorage = options.screenshotStorage;
     this.logger = options.logger ?? silentLogger;
     this.now = options.now ?? systemClock;
+    this.checkContext = createContextGuard(options.maxContextBytes);
   }
 
   /** Throws `StoreDuplicateError` when a feedback with the same `clientId` exists. */
@@ -189,6 +198,8 @@ export class DrizzleSitepingStore implements DrizzleStore {
    * atomic across store instances and processes: of N concurrent calls, only
    * the one whose insert lands reports `created: true`.
    *
+   * @throws `StoreValueTooLongError` when the `context` is over
+   *   `maxContextBytes`, before any database call.
    * @throws `StorePersistenceError` when a database call fails: the lookup
    *   of the `clientId`, the insert, or — when the insert loses the race — the
    *   read-back of the winning row. If that row was deleted in the meantime,
@@ -197,6 +208,7 @@ export class DrizzleSitepingStore implements DrizzleStore {
    *   is discarded first — no committed row references it.
    */
   async createFeedbackIfAbsent(submitted: FeedbackCreateInput): Promise<FeedbackCreateOutcome> {
+    this.checkContext(submitted.context);
     const data = toStorableValue(submitted);
     const identifiers = { clientId: data.clientId };
     const existing = await persistMutation("createFeedback", identifiers, () => this.findByClientId(data.clientId));

@@ -6,6 +6,7 @@ Runnable apps that show SitePing in a framework, each one standalone: its own `p
 |---|---|
 | [`astro`](astro) | Astro 7, with the `ClientRouter` |
 | [`sveltekit`](sveltekit) | SvelteKit 3 |
+| [`sveltekit-customized`](sveltekit-customized) | SvelteKit 3, recording the running commit in the `context` of each feedback |
 
 ```bash
 cd examples/<name>

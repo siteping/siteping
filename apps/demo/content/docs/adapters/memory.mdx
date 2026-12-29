@@ -30,6 +30,7 @@ initSiteping({ store, projectName: "preview" });
 - **Records are returned by reference.** If you mutate an object the store gave you, you mutate the store. Clone before editing (`structuredClone(feedback)`) if you need a scratch copy.
 - **Unbounded** — there is no size cap or eviction. Fine for tests; don't leave it collecting feedback on a long-lived server.
 - **Threads included** — [comments](/docs/comments) live on each record, with the same deduplication on their `clientId`, and go away with their feedback.
+- **The [`context`](/docs/server#filter-the-application-context) is limited** to 16 KiB of JSON: `new MemoryStore({ maxContextBytes: 65_536 })` changes that, `Infinity` lifts it. A larger one throws `StoreValueTooLongError`, a `422` over HTTP.
 - `clear()` empties the store and resets ID numbering — handy between test cases.
 
 Unknown IDs throw `StoreNotFoundError` from `updateFeedback` / `deleteFeedback`; the error classes are re-exported by the package so you can catch them without importing core.

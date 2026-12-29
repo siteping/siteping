@@ -38,6 +38,7 @@ describe("createSitepingHandler options", () => {
       requireAuthForDestructive: true,
       redactUnauthenticatedEmails: true,
       caseInsensitiveSearch: true,
+      maxContextBytes: 32_768,
       screenshotStorage: { upload: async () => ({ url: "https://cdn.example.com/s.jpg" }) },
       webhooks: { url: "https://hooks.example.com" },
     } as const).toExtend<HandlerOptions>();
@@ -57,6 +58,8 @@ describe("createSitepingHandler options", () => {
   });
 
   it("refuses the built-in PrismaStore's options next to a custom store", () => {
+    // @ts-expect-error — a custom store sets its own limit
+    createSitepingHandler({ store, maxContextBytes: 32_768 });
     const screenshotStorage = { upload: async () => ({ url: "https://cdn.example.com/s.jpg" }) };
     // @ts-expect-error — a custom store handles its own screenshots
     createSitepingHandler({ store, screenshotStorage });

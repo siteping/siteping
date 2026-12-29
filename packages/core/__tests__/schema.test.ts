@@ -88,6 +88,11 @@ describe("SitepingFeedback model", () => {
     expect(fields.clientId.isUnique).toBe(true);
   });
 
+  it("context is an optional Json field", () => {
+    expect(fields.context.type).toBe("Json");
+    expect(fields.context.optional).toBe(true);
+  });
+
   it("screenshotRegion is an optional Json field", () => {
     expect(fields.screenshotRegion.type).toBe("Json");
     expect(fields.screenshotRegion.optional).toBe(true);

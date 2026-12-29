@@ -20,6 +20,7 @@ import {
   CONSOLE_DIAGNOSTIC_LEVELS,
   FEEDBACK_STATUSES,
   FEEDBACK_TYPES,
+  type FeedbackContext,
   MAX_COMMENTS_PER_FEEDBACK,
   type Prettify,
   type Serialized,
@@ -101,6 +102,8 @@ const diagnosticsResponse = z.object({
   ),
 });
 
+const contextResponse = z.record(z.string(), z.unknown()) as unknown as zod.z.ZodType<FeedbackContext>;
+
 const feedbackPermissions = z.object({
   canChangeStatus: z.boolean(),
   canDelete: z.boolean(),
@@ -128,6 +131,8 @@ const feedbackResponse = z.object({
   screenshotUrl: z.string().nullable(),
   screenshotRegion: screenshotRegionSchema.nullable(),
   diagnostics: diagnosticsResponse.nullable(),
+  // Left out by a store that doesn't keep it.
+  context: contextResponse.nullable().optional(),
   permissions: feedbackPermissions,
 });
 

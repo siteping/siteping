@@ -54,8 +54,9 @@ A missing key then fails the first request, with the same message, instead of th
 | `store` | `SitepingStore` | — | Use any store instead of Prisma |
 | `screenshotStorage` | `ScreenshotStorage` | — | Upload screenshots somewhere real instead of inlining data URLs. With `prisma` only |
 | `caseInsensitiveSearch` | `boolean` | auto-detected | Detected from the Prisma provider (on for PostgreSQL and CockroachDB). With `prisma` only |
+| `maxContextBytes` | `number` | `16384` | Largest [`context`](/docs/server#filter-the-application-context) a feedback may carry, in bytes of JSON; `Infinity` for no limit. A larger one answers `422`. With `prisma` only |
 
-The types enforce the split: no source at all, `prisma` next to `store`, or `screenshotStorage` / `caseInsensitiveSearch` next to a custom `store` is a compile error, not an option silently ignored.
+The types enforce the split: no source at all, `prisma` next to `store`, or `screenshotStorage` / `caseInsensitiveSearch` / `maxContextBytes` next to a custom `store` is a compile error, not an option silently ignored.
 
 Every [`@siteping/server` option](/docs/server#options) works too — `apiKey`, `allowedOrigins`, `webhooks`, `access`, hooks… A `logger` with a `warn` method (`console`, winston…) also receives the store's warnings — a failed upload or cleanup, inline screenshots — which otherwise go to `console.warn`; a `PrismaStore` you build yourself takes `{ logger }` directly. The one addition: when a SitePing table is missing, the `500` tells you to run `npx prisma db push` (a `describeError` you pass takes precedence). Their types (`SitepingAccessControl`, `SitepingLifecycleHooks`, `SitepingLogger`…) are re-exported here, so a strict package manager such as pnpm needs no direct `@siteping/server` dependency to type a policy on its own.
 
@@ -75,6 +76,7 @@ model SitepingFeedback {
   screenshotUrl    String?              @db.Text
   screenshotRegion Json?
   diagnostics      Json?
+  context          Json?
   viewport         String
   userAgent        String
   authorName       String
@@ -136,7 +138,7 @@ model SitepingComment {
 
 > `@db.Text` targets PostgreSQL and MySQL. SQLite and CockroachDB reject it, and plain `String` is already unbounded there — `sync` reads your datasource `provider` and leaves `@db.Text` out on those databases. Writing the schema by hand? Drop those attributes yourself.
 
-> SQL Server is not supported: Prisma's SQL Server connector has no `Json` type, which `screenshotRegion` and `diagnostics` use. On a `sqlserver` datasource, `sync` and `status` stop with that reason instead of writing a schema `prisma db push` rejects.
+> SQL Server is not supported: Prisma's SQL Server connector has no `Json` type, which `screenshotRegion`, `diagnostics` and `context` use. On a `sqlserver` datasource, `sync` and `status` stop with that reason instead of writing a schema `prisma db push` rejects.
 
 > MongoDB is not supported either: the store is tested on PostgreSQL, MySQL and SQLite, and Prisma 7 has no MongoDB connector yet. `sync` and `status` stop on a `mongodb` datasource too.
 
@@ -146,7 +148,11 @@ model SitepingComment {
 
 > **Upgrading on MySQL.** A schema synced by an earlier `@siteping/cli` keeps `VARCHAR(191)` columns. A value that does not fit — the user agent of Instagram's or Facebook's in-app browser, a full page URL from `getPageScope` — makes the `POST` answer `422`, which the widget does not retry, and the handler logs `[siteping] A value is too long for the store`. `npx @siteping/cli status` lists those columns; run `npx @siteping/cli sync`, then `npx prisma migrate dev` (or `db push`). The migration widens the columns and rebuilds the URL index; existing rows keep their values.
 
-> On SQLite, use Prisma 6.2 or later: earlier versions have no `Json` column there, which `screenshotRegion` and `diagnostics` use, and `prisma db push` rejects the schema. CI runs the store's conformance suite on Prisma 5 and 6 against PostgreSQL 17, on Prisma 6 against MySQL 8.4, and on Prisma 6 and 7 against SQLite.
+> On SQLite, use Prisma 6.2 or later: earlier versions have no `Json` column there, which `screenshotRegion`, `diagnostics` and `context` use, and `prisma db push` rejects the schema. CI runs the store's conformance suite on Prisma 5 and 6 against PostgreSQL 17, on Prisma 6 against MySQL 8.4, and on Prisma 6 and 7 against SQLite.
+
+## Application context
+
+The `context` column holds the [application context](/docs/widget/configuration#application-context) of a feedback. A schema synced before it keeps working: feedback is stored without its context, and the store logs one warning. To keep it, run `npx @siteping/cli sync`, then `npx prisma migrate dev` (or `db push`) and `npx prisma generate`. Apply the schema to the database before you deploy the new client.
 
 ## Discussion threads
 
@@ -206,4 +212,4 @@ A create rejected because its `clientId` is already stored — a retry racing th
 
 Not on Prisma? Mount your store with [`@siteping/server`](/docs/server) directly — same handler, nothing Prisma-related to install. `createSitepingHandler({ store })` keeps working here too: `@prisma/client` is an optional peer dependency, installed only when you pass `prisma`.
 
-`screenshotStorage` and `caseInsensitiveSearch` belong to the built-in Prisma path, and the types refuse them next to a custom store: handle screenshots inside your store.
+`screenshotStorage`, `caseInsensitiveSearch` and `maxContextBytes` belong to the built-in Prisma path, and the types refuse them next to a custom store: handle screenshots inside your store.

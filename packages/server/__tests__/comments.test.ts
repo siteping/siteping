@@ -247,7 +247,7 @@ describe("comments — POST", () => {
     const response = await handler.POST(request("POST", commentBody(feedback.id)));
 
     expect(response.status).toBe(422);
-    expect(await response.json()).toEqual({ error: "A value is too long for this server's database" });
+    expect(await response.json()).toEqual({ error: "A value is too long for this server to store" });
     expect(logger.error).toHaveBeenCalledWith(
       "[siteping] A value is too long for the store",
       expect.objectContaining({ error: expect.any(StoreValueTooLongError) }),

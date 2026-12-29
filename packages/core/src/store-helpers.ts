@@ -14,6 +14,7 @@
  * plus its storage specifics.
  */
 
+import { createContextGuard } from "./feedback-context.js";
 import { applyFeedbackFilters } from "./filters.js";
 import type {
   AnnotationCreateInput,
@@ -122,6 +123,7 @@ export function buildFeedbackRecord(
     screenshotUrl: input.screenshotDataUrl ?? null,
     screenshotRegion: input.screenshotRegion ?? null,
     diagnostics: input.diagnostics ?? null,
+    context: input.context ?? null,
   };
 }
 
@@ -164,6 +166,12 @@ export interface CollectionStoreBackend {
    * gains them — over storage never written for them — on an engine update.
    */
   comments?: boolean | undefined;
+  /**
+   * Largest `context` a feedback may carry, in bytes of serialized JSON:
+   * 16 KiB by default, `Infinity` for no limit. A larger one is refused with
+   * `StoreValueTooLongError`. Expose it as an option of your store.
+   */
+  maxContextBytes?: number | undefined;
 }
 
 /**
@@ -189,7 +197,8 @@ export type CollectionStore = SitepingStore & Required<Pick<SitepingStore, "veri
  * and the record carries an inline screenshot, the engine retries once
  * without the screenshot (by far the heaviest field) so the text feedback
  * survives a storage-quota hit; if that also fails, the error propagates —
- * returning the record would claim a success that was never persisted.
+ * returning the record would claim a success that was never persisted. A
+ * `context` over `maxContextBytes` is refused with `StoreValueTooLongError`.
  *
  * Mutations (`createFeedbackIfAbsent`, `createFeedback`, `updateFeedback`,
  * `deleteFeedback`, `deleteAllFeedbacks`, `addComment`, `addCommentIfAbsent`,
@@ -236,6 +245,8 @@ export function createCollectionStore(
 export function createCollectionStore(
   backend: CollectionStoreBackend,
 ): CollectionStore & Required<Pick<SitepingStore, "createFeedbackIfAbsent">> {
+  const checkContext = createContextGuard(backend.maxContextBytes);
+
   // Every mutation is a load → modify → persist cycle over the WHOLE
   // snapshot, so two interleaved mutations would start from the same
   // snapshot and the last persist would silently drop the other's change
@@ -264,6 +275,8 @@ export function createCollectionStore(
   // it instead of being written for real.
   const createFeedbackIfAbsent = (data: FeedbackCreateInput): Promise<FeedbackCreateOutcome> =>
     mutate(async (feedbacks) => {
+      checkContext(data.context);
+
       // ClientId dedup — idempotent
       const existing = feedbacks.find((f) => f.clientId === data.clientId);
       if (existing) return { feedback: existing, created: false };

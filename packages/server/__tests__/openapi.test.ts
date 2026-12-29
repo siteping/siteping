@@ -90,11 +90,12 @@ describe("OpenAPI document", () => {
 
 describe("responses match the OpenAPI schemas", () => {
   it("parses what every operation sends, and the list carries the protocol version", async () => {
-    const handler = createSitepingHandler({ store: new MemoryStore(), apiKey: API_KEY });
+    const handler = createSitepingHandler({ store: new MemoryStore(), apiKey: API_KEY, context: "unchecked" });
 
-    const created = await handler.POST(request("POST", validPayload));
+    const created = await handler.POST(request("POST", { ...validPayload, context: { version: "4.2.0" } }));
     expect(created.status).toBe(201);
     const feedback = responseSchemas.feedback.parse(await created.json());
+    expect(feedback.context).toEqual({ version: "4.2.0" });
 
     const comment = await handler.POST(
       request("POST", {

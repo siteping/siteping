@@ -3,6 +3,8 @@ import {
   type CommentCreateOutcome,
   type CommentRecord,
   clampPagination,
+  createContextGuard,
+  type FeedbackContext,
   type FeedbackCreateInput,
   type FeedbackPage,
   type FeedbackQuery,
@@ -78,6 +80,7 @@ export type {
   SitepingAction,
   SitepingAuthorizationContext,
   SitepingConfigErrorCode,
+  SitepingContextFilter,
   SitepingCreatedComment,
   SitepingDeletionTarget,
   SitepingHandler,
@@ -124,6 +127,12 @@ export interface PrismaModelDelegate {
   delete(args: unknown): Promise<unknown>;
   deleteMany(args: unknown): Promise<unknown>;
   count(args: unknown): Promise<number>;
+  /**
+   * The model's field references, one per column, which Prisma 5 and later put
+   * on every generated delegate. `PrismaStore` reads them to leave out a
+   * column that the client's schema doesn't have yet.
+   */
+  readonly fields?: object | undefined;
 }
 
 /**
@@ -233,6 +242,15 @@ function detectActiveProvider(prisma: unknown): string | null {
 }
 
 /**
+ * Whether the client was generated from a schema whose model has `column`.
+ * False when the delegate exposes no `fields`, as writing a column the client
+ * doesn't know is a validation error that loses the feedback.
+ */
+function hasColumn(model: PrismaModelDelegate, column: string): boolean {
+  return hasOwn(model.fields, column) && model.fields[column] !== undefined;
+}
+
+/**
  * Options accepted by `PrismaStore`.
  */
 export interface PrismaStoreOptions {
@@ -265,6 +283,12 @@ export interface PrismaStoreOptions {
    * logger that throws or rejects never fails the store.
    */
   logger?: SitepingWarnLogger | undefined;
+  /**
+   * Largest `context` a feedback may carry, in bytes of serialized JSON:
+   * 16 KiB by default, `Infinity` for no limit. A larger one is refused with
+   * `StoreValueTooLongError`, which the server answers with a 422.
+   */
+  maxContextBytes?: number | undefined;
 }
 
 /** `where` filter shape passed to `findMany` / `count`. Each field maps to a typed Prisma filter. */
@@ -361,6 +385,10 @@ export class PrismaStore implements SitepingStore {
   private inlineFallbackWarned = false;
   /** @internal */
   private caseInsensitiveSearch: boolean;
+  private readonly checkContext: ReturnType<typeof createContextGuard>;
+  /** Whether the client's schema has the `context` column: `sync` is never required within a major. */
+  private readonly hasContextColumn: boolean;
+  private missingContextColumnWarned = false;
   /** Read shape of every feedback query — with the thread once the client has the comment model. */
   private readonly include: typeof INCLUDE_ANNOTATIONS | typeof INCLUDE_ANNOTATIONS_AND_COMMENTS;
 
@@ -386,6 +414,8 @@ export class PrismaStore implements SitepingStore {
     this.prisma = prisma;
     this.screenshotStorage = options.screenshotStorage;
     this.logger = options.logger ?? console;
+    this.checkContext = createContextGuard(options.maxContextBytes);
+    this.hasContextColumn = hasColumn(prisma.sitepingFeedback, "context");
     const comments = prisma.sitepingComment;
     this.include = comments ? INCLUDE_ANNOTATIONS_AND_COMMENTS : INCLUDE_ANNOTATIONS;
     if (comments) {
@@ -419,7 +449,8 @@ export class PrismaStore implements SitepingStore {
    * nothing. Without one, the data URL is stored inline in the same insert.
    */
   async createFeedback(data: FeedbackCreateInput): Promise<FeedbackRecord> {
-    const storable = toStorableValue(data);
+    this.checkContext(data.context);
+    const storable = toStorableValue({ ...data, context: this.keptContext(data.context) });
     const dataUrl = storable.screenshotDataUrl || null;
     const storage = this.screenshotStorage;
     let record: FeedbackRecord;
@@ -474,6 +505,7 @@ export class PrismaStore implements SitepingStore {
         // and Prisma will throw if we pass an unknown column, so omit the
         // key entirely when diagnostics is null.
         ...(data.diagnostics ? { diagnostics: data.diagnostics } : {}),
+        ...(data.context ? { context: data.context } : {}),
         viewport: data.viewport,
         userAgent: data.userAgent,
         authorName: data.authorName,
@@ -535,6 +567,23 @@ export class PrismaStore implements SitepingStore {
       );
       return null;
     }
+  }
+
+  /**
+   * `context`, or `null` through a client whose schema lacks its column: the
+   * feedback is saved without it rather than lost, with a one-time warning.
+   */
+  private keptContext(context: FeedbackCreateInput["context"]): FeedbackContext | null {
+    if (!context || this.hasContextColumn) return context ?? null;
+    if (!this.missingContextColumnWarned) {
+      this.missingContextColumnWarned = true;
+      warnSafely(
+        this.logger,
+        "[siteping] PrismaStore: the Prisma client has no `SitepingFeedback.context` column — feedbacks are saved without their context. Run `npx @siteping/cli sync`, regenerate the client and migrate the database to keep it.",
+        {},
+      );
+    }
+    return null;
   }
 
   /** The data URL itself, without a storage — with a one-time warning so production operators notice. */
@@ -803,6 +852,8 @@ export interface PrismaHandlerPrismaSource {
    * auto-detection and per-provider semantics.
    */
   caseInsensitiveSearch?: boolean;
+  /** Size limit of a feedback's `context` in the built-in `PrismaStore` — see `PrismaStoreOptions.maxContextBytes`. */
+  maxContextBytes?: number | undefined;
   /** Pass either `prisma` or `store`, never both. */
   store?: never;
 }
@@ -817,6 +868,8 @@ export interface PrismaHandlerStoreSource {
   screenshotStorage?: never;
   /** `prisma` only: a custom store owns its search semantics. */
   caseInsensitiveSearch?: never;
+  /** `prisma` only: a custom store sets its own limit. */
+  maxContextBytes?: never;
 }
 
 /**
@@ -895,6 +948,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>({
   store: providedStore,
   screenshotStorage,
   caseInsensitiveSearch,
+  maxContextBytes,
   describeError,
   ...serverOptions
 }: HandlerOptions | PrismaAccessHandlerOptions<Principal>): SitepingHandler {
@@ -913,6 +967,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>({
     providedStore ??
     new PrismaStore(prisma as NonNullable<typeof prisma>, {
       screenshotStorage,
+      maxContextBytes,
       ...(typeof caseInsensitiveSearch === "boolean" ? { caseInsensitiveSearch } : {}),
       // The handler's logger reports the store's warnings too, when it takes them (console, winston…).
       ...(takesWarnings(serverOptions.logger) ? { logger: serverOptions.logger } : {}),

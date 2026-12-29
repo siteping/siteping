@@ -14,8 +14,9 @@ export interface SitepingLogger {
   error(message: string, context: Record<string, unknown>): void | Promise<void>;
   /**
    * Degraded but handled: a screenshot dropped or left orphaned, screenshots
-   * stored inline. The handler never calls it; the stores and screenshot
-   * storages require it.
+   * stored inline, a `context` dropped for lack of a filter. The handler falls
+   * back to `console.warn` without it; the stores and screenshot storages
+   * require it.
    */
   warn?(message: string, context: Record<string, unknown>): void | Promise<void>;
 }

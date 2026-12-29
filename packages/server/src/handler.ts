@@ -1,6 +1,7 @@
 import { hasOwn, SitepingConfigError, type SitepingLogger } from "@siteping/core";
 import { type AccessGate, createAccessGate, createApiKeyGate } from "./access.js";
 import { DEFAULT_MAX_BODY_BYTES } from "./constants.js";
+import { createContextStep } from "./context.js";
 import { preflightResponse } from "./cors.js";
 import { createNotifier } from "./notify.js";
 import { createCommentOperation } from "./operations/create-comment.js";
@@ -114,6 +115,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>(
     allowedOrigins,
     webhooks,
     waitUntil,
+    context,
     beforeCreate,
     beforeComment,
     presentFeedback,
@@ -187,6 +189,7 @@ export function createSitepingHandler<Principal extends SitepingPrincipal>(
         store,
         pipeline,
         notify,
+        filterContext: createContextStep(context, pipeline, customLogger),
         beforeCreate,
         // Bound so hooks written as class methods keep their `this`.
         onCreated: hooks.onCreated?.bind(hooks),

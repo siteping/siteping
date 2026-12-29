@@ -1,6 +1,7 @@
 import type {
   CommentAuthorRole,
   DiagnosticsSnapshot,
+  FeedbackContext,
   FeedbackStatus,
   FeedbackType,
   ScreenshotRegion,
@@ -81,6 +82,7 @@ export function createSitepingPgTables(names: SitepingTableNames = DEFAULT_SITEP
       screenshotUrl: text("screenshot_url"),
       screenshotRegion: jsonb("screenshot_region").$type<ScreenshotRegion>(),
       diagnostics: jsonb("diagnostics").$type<DiagnosticsSnapshot>(),
+      context: jsonb("context").$type<FeedbackContext>(),
       viewport: text("viewport").notNull(),
       userAgent: text("user_agent").notNull(),
       authorName: text("author_name").notNull(),

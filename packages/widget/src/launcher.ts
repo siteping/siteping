@@ -1,6 +1,7 @@
 import {
   canonicalizeLocale,
   type DiagnosticsSnapshot,
+  type FeedbackContext,
   type FeedbackPayload,
   IDENTITY_FIELD_MAX_LENGTH,
   isClosedStatus,
@@ -259,6 +260,22 @@ export function launch(config: SitepingConfig): SitepingInstance {
       log("getPageScope() threw, falling back to pathname:", e);
     }
     return { url: window.location.pathname, urlPattern: null };
+  };
+
+  // The host's `context` for one feedback. Copied through JSON: what is sent
+  // no longer follows the host's object, and in store mode it is what a
+  // server would have received. A mistake in it never costs the feedback.
+  const readContext = (): FeedbackContext | null => {
+    try {
+      const value = typeof config.context === "function" ? config.context() : config.context;
+      if (value === undefined || value === null) return null;
+      const copy: unknown = JSON.parse(JSON.stringify(value));
+      if (typeof copy === "object" && copy !== null && !Array.isArray(copy)) return copy as FeedbackContext;
+      console.warn("[siteping] `context` left out of the feedback: it must be a JSON object.");
+    } catch (error) {
+      console.warn("[siteping] `context` left out of the feedback: it could not be read.", error);
+    }
+    return null;
   };
 
   log("Initializing widget", {
@@ -644,6 +661,7 @@ export function launch(config: SitepingConfig): SitepingInstance {
         screenshotDataUrl: screenshotDataUrl ?? null,
         screenshotRegion: screenshotRegion ?? null,
         diagnostics,
+        context: readContext(),
       };
 
       try {

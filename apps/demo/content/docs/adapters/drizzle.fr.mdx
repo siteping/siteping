@@ -58,6 +58,8 @@ Trois tables, `siteping_feedbacks`, `siteping_annotations` et `siteping_comments
 
 Les types de colonnes suivent le dialecte : sur PostgreSQL, les champs JSON sont en `jsonb` et les dates en `timestamptz(3)` ; sur libSQL, les champs JSON sont stockés en texte et les dates en millisecondes epoch.
 
+**Mise à jour.** La table des feedbacks a gagné une colonne `context`, qui accepte `NULL`, pour le [contexte applicatif](/fr/docs/widget/configuration#contexte-applicatif). Le store lit et écrit toutes les colonnes de ses tables : générez et appliquez la migration **avant** de déployer la nouvelle version, car sans la colonne chaque requête échoue.
+
 Une chaîne JavaScript peut contenir un caractère NUL, ou la moitié d'une paire de substitution — un texte coupé au milieu d'un emoji se termine par l'une d'elles. PostgreSQL ne stocke ni l'un ni l'autre : le store remplace donc chacun par U+FFFD, le caractère de remplacement Unicode, dans tout ce qu'il écrit, sur les deux dialectes, et un enregistrement se relit exactement tel qu'il a été renvoyé. Les termes de recherche, les filtres et les ids subissent le même remplacement, pour retrouver ce qui a été stocké à leur place.
 
 ### Noms de tables personnalisés
@@ -134,6 +136,7 @@ Les deux factories acceptent les mêmes options :
 | `screenshotStorage` | `ScreenshotStorage` | — | Envoie les captures ailleurs et ne stocke que l'URL — voir [les captures](#captures-décran) |
 | `logger` | `{ warn(message, context) }` | aucun — les événements sont ignorés | Les événements dégradés mais non bloquants : un upload échoué (le feedback est enregistré sans sa capture), un nettoyage échoué, des captures en ligne. Le store ne choisit jamais de backend de logs lui-même — passez le logger de votre application, ou `console`, le même que prend le `logger` du serveur. Un logger qui lève ou rejette ne fait jamais échouer le store |
 | `now` | `() => Date` | l'horloge système | Horloge du `createdAt` des nouveaux feedbacks et commentaires, et de `updatedAt` aux changements de statut — injectez la vôtre pour les tests ou une source de temps contrôlée |
+| `maxContextBytes` | `number` | `16384` | Taille maximale du [`context`](/fr/docs/server#filtrer-le-contexte-applicatif) d'un feedback, en octets de JSON ; `Infinity` pour aucune limite. Au-delà, il est refusé avant tout appel à la base : un `422` en HTTP |
 
 ## Captures d'écran
 

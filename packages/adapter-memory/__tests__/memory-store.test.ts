@@ -1,3 +1,4 @@
+import { type FeedbackCreateInput, isStoreValueTooLong } from "@siteping/core";
 import { testSitepingStore } from "@siteping/core/testing";
 import { describe, expect, it } from "vitest";
 import { MemoryStore } from "../src/index.js";
@@ -199,6 +200,28 @@ describe("MemoryStore concurrency", () => {
       ).toEqual([]);
     }
   });
+});
+
+it("limits the context to 16 KiB of JSON, or to `maxContextBytes`", async () => {
+  const input: FeedbackCreateInput = {
+    projectName: "a",
+    type: "bug",
+    message: "m",
+    status: "open",
+    url: "/",
+    viewport: "1x1",
+    userAgent: "ua",
+    authorName: "a",
+    authorEmail: "a@example.com",
+    clientId: "context",
+    annotations: [],
+    context: { log: "x".repeat(16 * 1024) },
+  };
+
+  await expect(new MemoryStore().createFeedback(input)).rejects.toSatisfy(isStoreValueTooLong);
+  const raised = await new MemoryStore({ maxContextBytes: 32 * 1024 }).createFeedback(input);
+  expect(raised.context).toEqual(input.context);
+  expect(() => new MemoryStore({ maxContextBytes: 0 })).toThrow(RangeError);
 });
 
 // The package bundles its own copy of core, so `instanceof` only matches the

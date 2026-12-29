@@ -1,6 +1,7 @@
 import type {
   CommentAuthorRole,
   DiagnosticsSnapshot,
+  FeedbackContext,
   FeedbackStatus,
   FeedbackType,
   ScreenshotRegion,
@@ -36,6 +37,7 @@ export function createSitepingSqliteTables(names: SitepingTableNames = DEFAULT_S
       screenshotUrl: text("screenshot_url"),
       screenshotRegion: text("screenshot_region", { mode: "json" }).$type<ScreenshotRegion>(),
       diagnostics: text("diagnostics", { mode: "json" }).$type<DiagnosticsSnapshot>(),
+      context: text("context", { mode: "json" }).$type<FeedbackContext>(),
       viewport: text("viewport").notNull(),
       userAgent: text("user_agent").notNull(),
       authorName: text("author_name").notNull(),

@@ -4,8 +4,9 @@
  * principal inferred from `access.authenticate`.
  */
 
-import type { CommentPayload, SitepingStore } from "@siteping/core";
+import type { CommentPayload, FeedbackContext, SitepingStore } from "@siteping/core";
 import { describe, expectTypeOf, it } from "vitest";
+import * as z from "zod";
 import {
   createSitepingHandler,
   type SitepingAccessControl,
@@ -69,6 +70,18 @@ describe("the principal", () => {
           expectTypeOf(principal).toEqualTypeOf<null>();
           expectTypeOf(target.projectName).toEqualTypeOf<string>();
         },
+      },
+    });
+  });
+
+  it("reaches the context's filter", () => {
+    createSitepingHandler({
+      store,
+      access: { authenticate: sessionUser },
+      context: (clientContext, { principal }) => {
+        expectTypeOf(clientContext).toEqualTypeOf<FeedbackContext | null>();
+        expectTypeOf(principal).toEqualTypeOf<Reviewer>();
+        return { version: clientContext?.version, by: "server" };
       },
     });
   });
@@ -145,5 +158,17 @@ describe("the actions authorize decides about", () => {
     expectTypeOf<SitepingAction>().toEqualTypeOf<
       "create" | "list" | "update" | "delete" | "deleteAll" | "createComment" | "deleteComment"
     >();
+  });
+});
+
+describe("the context's filter", () => {
+  it("takes a schema with optional keys, whose output is JSON", () => {
+    createSitepingHandler({ store, context: z.object({ version: z.string().optional() }) });
+    createSitepingHandler({ store, context: "unchecked" });
+
+    // @ts-expect-error — a Date isn't JSON
+    createSitepingHandler({ store, context: z.object({ at: z.date() }) });
+    // @ts-expect-error — a context is an object
+    createSitepingHandler({ store, context: z.array(z.string()) });
   });
 });

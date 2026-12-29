@@ -36,6 +36,12 @@ const DEFAULT_KEY = "siteping_feedbacks";
 export interface LocalStorageStoreOptions {
   /** localStorage key prefix — defaults to `'siteping_feedbacks'` */
   key?: string | undefined;
+  /**
+   * Largest `context` a feedback may carry, in bytes of serialized JSON:
+   * 16 KiB by default, `Infinity` for no limit. A larger one is refused with
+   * `StoreValueTooLongError`.
+   */
+  maxContextBytes?: number | undefined;
 }
 
 /**
@@ -85,18 +91,20 @@ export class LocalStorageStore implements SitepingStore {
    */
   private unread: unknown[] = [];
 
-  private readonly engine = createCollectionStore({
-    load: () => this.load(),
-    persist: (next) => {
-      this.persist(next);
-    },
-    generateId: () => this.generateId(),
-    // `load` revives comment dates like the record's own.
-    comments: true,
-  });
+  private readonly engine;
 
   constructor(options?: LocalStorageStoreOptions) {
     this.key = options?.key ?? DEFAULT_KEY;
+    this.engine = createCollectionStore({
+      load: () => this.load(),
+      persist: (next) => {
+        this.persist(next);
+      },
+      generateId: () => this.generateId(),
+      // `load` revives comment dates like the record's own.
+      comments: true,
+      maxContextBytes: options?.maxContextBytes,
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -227,11 +235,11 @@ export class LocalStorageStore implements SitepingStore {
 // after the adapter's first release may be missing on records written back
 // then (0.4.3 predates `urlPattern`, `screenshotUrl`, `anchorKey`,
 // `screenshotRegion` and `diagnostics`; every release before threads lacks
-// `comments`).
+// `comments`, every one before `context` that field).
 // ---------------------------------------------------------------------------
 
 /** Nullable record fields that a blob written by an older release may lack. */
-type LegacyFeedbackKey = "urlPattern" | "screenshotUrl" | "screenshotRegion" | "diagnostics";
+type LegacyFeedbackKey = "urlPattern" | "screenshotUrl" | "screenshotRegion" | "diagnostics" | "context";
 type LegacyAnnotationKey = "anchorKey";
 
 type StoredAnnotation = Omit<Serialized<AnnotationRecord>, LegacyAnnotationKey> &
@@ -354,10 +362,11 @@ function reviveFeedback(raw: StoredFeedback): FeedbackRecord {
     comments: (raw.comments ?? []).map(reviveComment),
     // Legacy back-fill: every nullable field is present on the in-memory
     // shape, as `null`, exactly like a freshly built record. Plain JSON
-    // values (region, diagnostics) survive the round-trip verbatim.
+    // values (region, diagnostics, context) survive the round-trip verbatim.
     urlPattern: raw.urlPattern ?? null,
     screenshotUrl: raw.screenshotUrl ?? null,
     screenshotRegion: raw.screenshotRegion ?? null,
     diagnostics: raw.diagnostics ?? null,
+    context: raw.context ?? null,
   };
 }

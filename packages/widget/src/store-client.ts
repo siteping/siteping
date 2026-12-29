@@ -72,6 +72,7 @@ export class StoreClient implements WidgetClient {
         screenshotDataUrl: payload.screenshotDataUrl ?? null,
         screenshotRegion: payload.screenshotRegion ?? null,
         diagnostics: payload.diagnostics ?? null,
+        context: payload.context ?? null,
       });
     } catch (error) {
       if (!isStoreDuplicate(error)) throw error;
@@ -157,6 +158,7 @@ function toResponse(record: FeedbackRecord): FeedbackResponse {
     screenshotUrl: record.screenshotUrl ?? null,
     screenshotRegion: record.screenshotRegion ?? null,
     diagnostics: record.diagnostics ?? null,
+    context: record.context ?? null,
   };
 }
 

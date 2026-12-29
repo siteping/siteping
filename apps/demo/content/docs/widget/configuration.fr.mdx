@@ -57,9 +57,33 @@ function mountFeedback(config: SitepingHttpConfig) { /* endpoint garanti */ }
 | `enableScreenshot` | `boolean` | `false` | Capture un JPEG de la zone annotée à l'envoi — voir [Captures d'écran](/fr/docs/widget/screenshots) |
 | `enableRightClickComment` | `boolean` | `false` | Clic droit n'importe où pour commenter instantanément — voir [Commentaires au clic droit](/fr/docs/widget/right-click) |
 | `captureDiagnostics` | `boolean` ou objet | `false` | Joint les entrées console récentes (max 50) et les requêtes réseau en échec (max 20, URL enregistrée sans identifiants, query string ni fragment) à chaque feedback. `true` active les deux ; un objet choisit les canaux et des limites plus basses (`maxConsoleEntries` / `maxNetworkEntries` — au-delà, ramenées à 50 / 20, les plafonds du serveur) |
+| `context` | objet ou `() => object` | — | Vos propres données à enregistrer avec chaque feedback : version de l'application, tenant, feature flags — voir [Contexte applicatif](#contexte-applicatif) |
 | `deepLink` | `boolean` ou `{ param?: string }` | `false` | Au premier chargement, met en avant le feedback référencé par `?siteping=<id>` (ou votre paramètre personnalisé) et ouvre sa vue détaillée, fil compris, dans le panneau. Chargement initial uniquement — pour les changements de route, appelez `focusFeedback()` |
 | `identity` | `{ name, email }` | — | Pré-remplit les champs d'auteur depuis la session de l'application hôte (ex. SSO, ou [Better Auth](/fr/docs/server#recette--better-auth)) : évite la modale d'identité, jamais persisté dans le localStorage. N'authentifie pas les requêtes API — une politique [`access`](/fr/docs/server#accès-personnalisé) côté serveur s'en charge, à partir de votre cookie de session sur la même origine ou d'un bearer envoyé avec `headers`. `useSiteping` suit les rendus : après une connexion ou une déconnexion, le retour ou la réponse suivante part au nom du nouveau compte. Avec `initSiteping`, `destroy()` puis initialisez à nouveau |
 | `panelActions` | tableau | — | Vos propres boutons et liens dans la vue détail d'un feedback — créer un ticket, l'ouvrir dans votre outil de suivi. Voir [Actions du panneau](/fr/docs/widget/panel-actions) |
+
+## Contexte applicatif
+
+`context` joint à chaque feedback ce que l'URL ne dit pas de votre application : n'importe quel objet JSON.
+
+```ts
+initSiteping({
+  endpoint: "/api/siteping",
+  projectName: "my-app",
+  context: () => ({
+    version: APP_VERSION,
+    tenant: session.tenant.slug,
+    flags: { newCheckout: flags.isEnabled("new-checkout") },
+  }),
+});
+```
+
+- **Un objet ou une fonction.** La fonction est appelée à l'envoi d'un feedback : elle décrit donc la page à ce moment-là. Avec `useSiteping`, un simple objet suit aussi les re-rendus.
+- **Copié à travers JSON**, donc ce que JSON ne sait pas porter est perdu : les fonctions et `undefined` disparaissent, une `Date` devient une chaîne.
+- **Jamais un obstacle à un feedback.** Quand la fonction lève, ou que la valeur n'est pas un objet que JSON sait porter, le feedback part sans elle et la console reçoit un avertissement. Un objet au-delà de la limite du store, 16 Kio par défaut, est un autre cas : le store refuse le feedback entier.
+- **Votre serveur a le dernier mot, et ne garde rien par défaut.** Dites quelles clés enregistrer avec son option `context` : voir [filtrer le contexte](/fr/docs/server#filtrer-le-contexte-applicatif). Avec un `store` côté client, le contexte est enregistré tel quel. Il faut un serveur du protocole 2 ou ultérieur ; un plus ancien ignore le champ.
+
+Le widget et le dashboard ne l'affichent pas. Il est dans l'enregistrement : les réponses de l'API, vos hooks, les webhooks `generic` et votre base. Quiconque peut lister les feedbacks peut le lire : n'y mettez aucun secret.
 
 ## Mode relecteur
 

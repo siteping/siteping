@@ -51,6 +51,7 @@ model SitepingFeedback {
   screenshotUrl String?             @db.Text
   screenshotRegion Json?
   diagnostics   Json?
+  context       Json?
   viewport      String
   userAgent     String
   authorName    String
@@ -220,6 +221,7 @@ model SitepingFeedback {
   screenshotUrl String?             @db.Text
   screenshotRegion Json?
   diagnostics   Json?
+  context       Json?
   viewport      String
   userAgent     String
   authorName    String

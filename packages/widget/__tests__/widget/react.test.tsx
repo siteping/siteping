@@ -230,6 +230,21 @@ describe("useSiteping", () => {
     expect(c2).toHaveBeenCalledTimes(1);
   });
 
+  it("hands the widget the context of the latest render, without re-initing", () => {
+    const config = (context: SitepingConfig["context"]): SitepingConfig => ({
+      endpoint: "/api",
+      projectName: "p",
+      context,
+    });
+
+    const { rerender } = render(<Probe config={config({ tab: "cart" })} />);
+    expect(wiredConfig().context).toEqual({ tab: "cart" });
+
+    rerender(<Probe config={config({ tab: "orders" })} />);
+    expect(initSpy).toHaveBeenCalledTimes(1);
+    expect(wiredConfig().context).toEqual({ tab: "orders" });
+  });
+
   it("hands the widget the identity of the latest render, without re-initing (#85)", () => {
     const first = { name: "Alice", email: "alice@example.com" };
     const second = { name: "Bob", email: "bob@example.com" };

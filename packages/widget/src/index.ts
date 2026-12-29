@@ -10,6 +10,7 @@ export type {
   CommentResponse,
   DiagnosticsCaptureOptions,
   DiagnosticsSnapshot,
+  FeedbackContext,
   FeedbackPayload,
   FeedbackPermissions,
   FeedbackResponse,

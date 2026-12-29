@@ -28,10 +28,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PrismaLibSql } from "@prisma/adapter-libsql";
-import type { FeedbackRecord } from "@siteping/core";
+import type { FeedbackCreateInput, FeedbackRecord } from "@siteping/core";
 import { StoreValueTooLongError } from "@siteping/core";
 import { testSitepingStore } from "@siteping/core/testing";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { syncPrismaModels } from "../../cli/src/generators/prisma.js";
 import { type PrismaModelDelegate, PrismaStore, type SitepingPrismaClient } from "../src/index.js";
 
@@ -103,15 +103,17 @@ for (const command of [["generate"], push]) {
 }
 
 type ClientConstructor = new (options?: { adapter: PrismaLibSql }) => TestClient;
-const prisma =
-  prismaMajor >= 7
+async function loadClient(directory: string): Promise<TestClient> {
+  return prismaMajor >= 7
     ? new (
-        (await import(pathToFileURL(join(clientDir, "client.ts")).href)) as { PrismaClient: ClientConstructor }
+        (await import(pathToFileURL(join(directory, "client.ts")).href)) as { PrismaClient: ClientConstructor }
       ).PrismaClient({ adapter: new PrismaLibSql({ url: databaseUrl }) })
     : // `prisma-client-js` writes a CommonJS module.
       new (
-        (await import(pathToFileURL(join(clientDir, "index.js")).href)) as { PrismaClient: ClientConstructor }
+        (await import(pathToFileURL(join(directory, "index.js")).href)) as { PrismaClient: ClientConstructor }
       ).PrismaClient();
+}
+const prisma = await loadClient(clientDir);
 
 afterAll(async () => {
   await prisma.$disconnect();
@@ -192,6 +194,52 @@ describe(`PrismaStore on ${provider}, Prisma ${prismaMajor}`, () => {
     expect(selectors(await store.findByClientId("annotation-order"))).toEqual(submitted);
     expect(selectors((await store.getFeedbacks({ projectName: "order" })).feedbacks[0])).toEqual(submitted);
   });
+
+  // `sync` is never required within a major: a site that upgrades the package
+  // alone keeps its generated client, which has no `context`.
+  it("saves a feedback without its context through a client that lacks the column", async () => {
+    const olderClientDir = mkdtempSync(join(generatedRoot, `${provider}-older-`));
+    const olderSchemaPath = join(workDir, "older.prisma");
+    const schema = readFileSync(schemaPath, "utf-8");
+    const older = schema.replace(/^\s*context\s.*\n/m, "").replace(clientDir, olderClientDir);
+    expect(older).not.toMatch(/^\s*context\s/m);
+    writeFileSync(olderSchemaPath, older);
+    // From Prisma 7 on, the config stays: it holds the database URL.
+    const config = prismaMajor >= 7 ? location : [];
+    execFileSync(prismaCli, ["generate", ...config, "--schema", olderSchemaPath], { cwd: workDir, stdio: "pipe" });
+    const olderPrisma = await loadClient(olderClientDir);
+    const logger = { warn: vi.fn() };
+    const input: FeedbackCreateInput = {
+      projectName: "context",
+      type: "bug",
+      message: "m",
+      status: "open",
+      url: "https://example.com/",
+      viewport: "1x1",
+      userAgent: "ua",
+      authorName: "a",
+      authorEmail: "a@example.com",
+      clientId: "older-client",
+      annotations: [],
+      context: { version: "4.2.0" },
+    };
+
+    try {
+      const saved = await new PrismaStore(olderPrisma, { caseInsensitiveSearch, logger }).createFeedback(input);
+      const current = await new PrismaStore(prisma, { caseInsensitiveSearch }).createFeedback({
+        ...input,
+        clientId: "current-client",
+      });
+
+      expect(saved.message).toBe("m");
+      expect(saved).not.toHaveProperty("context");
+      expect(logger.warn).toHaveBeenCalledOnce();
+      expect(current.context).toEqual(input.context);
+    } finally {
+      await olderPrisma.$disconnect();
+      rmSync(olderClientDir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   // A btree index entry holds 2704 bytes at most. 1000 CJK characters take
   // 3000 in UTF-8, past the `(projectName, url)` index, while the HTTP cap

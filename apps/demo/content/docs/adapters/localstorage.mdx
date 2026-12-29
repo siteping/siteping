@@ -24,6 +24,7 @@ initSiteping({
 | Option | Type | Default | What it does |
 |---|---|---|---|
 | `key` | `string` | `"siteping_feedbacks"` | The single localStorage key holding the whole feedback array |
+| `maxContextBytes` | `number` | `16384` | Largest [`context`](/docs/widget/configuration#application-context) a feedback may carry, in bytes of JSON; `Infinity` for no limit. A larger one throws `StoreValueTooLongError` |
 
 ## Behavior notes
 

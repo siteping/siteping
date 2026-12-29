@@ -116,11 +116,12 @@ Rate limiting is not handled here: apply it in your framework or reverse proxy, 
 | `maxBodyBytes` | `number` | 4 MiB | Largest request body, in bytes — twice the largest submission the validation accepts. A longer one answers `413` before any of it is parsed |
 | `webhooks` | `WebhookConfig \| WebhookConfig[]` | — | Fire on each new feedback, and on the [events](#events) each one opts into — see [webhooks](#webhooks) |
 | `waitUntil` | `(promise) => void` | — | Keeps webhook deliveries alive after the response on serverless and edge runtimes — see [webhooks](#webhooks) |
+| `context` | schema, `(clientContext, context) => object \| null` or `"unchecked"` | none kept | What to keep of the application context a client sends — see [filter the application context](#filter-the-application-context) |
 | `beforeCreate` | `(input, context) => input` | — | Rewrite a submission before it is stored — see [extension points](#extension-points) |
 | `beforeComment` | `(input, context) => input` | — | The same for a [thread](/docs/comments) reply |
 | `presentFeedback` | `(feedback, context) => feedback` | — | Transform each record before it is sent |
 | `hooks` | `SitepingLifecycleHooks` | — | `onCreated`, `onUpdated`, `onDeleting`, `onDeleted`, `onCommentCreated` |
-| `logger` | `{ error(message, context) }` | `console.error` | Where unexpected failures go, with the request's method and path — and for a failed hook, the feedback or deletion it concerns. Webhook failures go to their own [`onError`](#webhooks) instead. A logger that throws or rejects falls back to `console.error`. It is a `SitepingLogger`: the same object, with a `warn` method too (`console`, winston…), serves the stores and screenshot storages, which report degraded cases through `warn` |
+| `logger` | `{ error(message, context) }` | `console.error` | Where unexpected failures go, with the request's method and path — and for a failed hook, the feedback or deletion it concerns. Webhook failures go to their own [`onError`](#webhooks) instead. A logger that throws or rejects falls back to `console.error`. It is a `SitepingLogger`: the same object, with a `warn` method too (`console`, winston…), serves the stores and screenshot storages, which report degraded cases through `warn`. The handler's one warning, for a dropped [`context`](#filter-the-application-context), goes there too, or to `console.warn` |
 | `describeError` | `(error) => string \| undefined` | — | The message of a `500` instead of `"Internal server error"`, e.g. a "run your migrations" hint. Never return the error's own details |
 
 `logger.error(message, context)` takes console's and winston's order. [pino](https://getpino.io) takes the context first, and serializes an error only under `err`: passed as is, it type-checks, then logs the message without its context. Adapt it:
@@ -145,6 +146,7 @@ createSitepingHandler({
 | `CONFIG_STORE_MISSING` | No `store` — with adapter-prisma, neither `store` nor `prisma` |
 | `CONFIG_MAX_BODY_BYTES_INVALID` | `maxBodyBytes` is not a positive integer |
 | `CONFIG_OWNERSHIP_CHECK_MISSING` | `access.authorize` over a store without `verifyProjectOwnership` |
+| `CONFIG_CONTEXT_INVALID` | `context` is neither a [Standard Schema](https://standardschema.dev), a function nor `"unchecked"` |
 | `CONFIG_WEBHOOK_TIMEOUT_INVALID` | A webhook `timeoutMs` no timer holds (the message names the webhook by its origin only) |
 | `CONFIG_API_KEY_REQUIRED` | `NODE_ENV=production` without `apiKey`, `access` or `requireAuthForDestructive: false` |
 
@@ -572,6 +574,41 @@ createSitepingHandler({
 
 These callbacks get `{ request, principal }` as their context; `principal` is `null` under the `apiKey` policy. Hooks written as class methods keep their `this`.
 
+### Filter the application context
+
+The widget fills a submission's `context` from its [`context`](/docs/widget/configuration#application-context) option, but anyone who can reach the endpoint can post any JSON object. So **the handler stores none of it by default**, and logs one warning when it drops the first. The `context` option says what to keep, most simply with a schema:
+
+```ts
+import * as z from "zod";
+
+createSitepingHandler({
+  store,
+  // Unknown keys are stripped: only these are stored.
+  context: z.object({
+    version: z.string().max(50),
+    tenant: z.string().max(100).optional(),
+  }),
+});
+```
+
+Any [Standard Schema](https://standardschema.dev) works: zod 3.24 or later, valibot, arktype… Its output is what is stored. Pass a function to add values of the server's own, which no client can forge. It gets what the client sent, or `null`, and the same `{ request, principal }` as the callbacks above:
+
+```ts
+context: (clientContext) => ({
+  ...appContext.safeParse(clientContext).data,
+  release: process.env.RELEASE ?? "dev",
+}),
+```
+
+- **Whether unknown keys are stripped is up to the schema.** `z.object` and valibot's `object` do it, at each level you use them; `z.looseObject`, `z.any()` and arktype's default keep them.
+- **An invalid context never costs a feedback.** When the schema refuses it, or the function throws, the feedback is stored without its context and the `logger` gets an error.
+- A schema isn't asked about a submission without a context; a function is called for every submission.
+- `context: "unchecked"` stores whatever the client sent, and `context: () => null` stores nothing without the warning.
+- To record which commit each feedback is about, see the [customized SvelteKit example](https://github.com/siteping/siteping/tree/main/examples/sveltekit-customized#which-version-a-feedback-is-about): it asks git in development, and a build carries the commit it was made from.
+- `beforeCreate` runs after it, and gets the filtered context as `input.context`.
+- Every store takes a `maxContextBytes`: 16 KiB of JSON by default, checked on what is kept. A larger context, or one nested more than 64 levels deep, answers `422` and nothing is stored.
+- Responses carry the stored context to everyone who may list. Withhold it with `presentFeedback: (feedback) => ({ ...feedback, context: null })`.
+
 To keep one GitHub or GitLab issue per feedback, closed and reopened along with it, [`@siteping/integration-issues`](/docs/issue-trackers) builds these hooks for you.
 
 ## HTTP reference
@@ -592,7 +629,7 @@ One endpoint, five methods. All bodies are JSON.
 
 **DELETE body:** `{ id, projectName }` for one record, or `{ projectName, deleteAll: true }` for everything in the project.
 
-**Errors:** invalid JSON → `400 { error }`; validation failure → `400 { errors: [{ field, message }] }`, the first 20 issues; a body over `maxBodyBytes` → `413`; missing or wrong credentials → `401`; refused by `authorize` or a CSRF check → `403`; not JSON under `access` → `415`; unknown id → `404`; `clientId` owned by another project, a comment's `clientId` already used on another feedback, or a `client` comment on a full thread → `409 { error }`; a value longer than the store holds (a MySQL column `sync` has not [widened](/docs/adapters/prisma#database-schema) yet) → `422 { error }`; comment write on a store without comments → `501 { error }`; `onDeleting` threw → `502`; anything else → `500 { error: "Internal server error" }`, or the message `describeError` returns.
+**Errors:** invalid JSON → `400 { error }`; validation failure → `400 { errors: [{ field, message }] }`, the first 20 issues; a body over `maxBodyBytes` → `413`; missing or wrong credentials → `401`; refused by `authorize` or a CSRF check → `403`; not JSON under `access` → `415`; unknown id → `404`; `clientId` owned by another project, a comment's `clientId` already used on another feedback, or a `client` comment on a full thread → `409 { error }`; a value longer than the store holds (a MySQL column `sync` has not [widened](/docs/adapters/prisma#database-schema) yet), or a `context` over its limit → `422 { error }`; comment write on a store without comments → `501 { error }`; `onDeleting` threw → `502`; anything else → `500 { error: "Internal server error" }`, or the message `describeError` returns.
 
 ### Wire protocol
 
@@ -602,7 +639,7 @@ The protocol ships with `@siteping/server` as an OpenAPI 3.1 document, generated
 import spec from "@siteping/server/openapi.json" with { type: "json" };
 ```
 
-Every list response carries `protocol`, the version of the protocol the server speaks (`SITEPING_PROTOCOL_VERSION`, exported by `@siteping/server`: `1`). It rises with each addition a client may rely on, so a client checks `protocol >= N` before using what version N added, rather than probing for fields. Servers that predate it send none: read that as `0`.
+Every list response carries `protocol`, the version of the protocol the server speaks (`SITEPING_PROTOCOL_VERSION`, exported by `@siteping/server`: `2`). It rises with each addition a client may rely on, so a client checks `protocol >= N` before using what version N added, rather than probing for fields. Servers that predate it send none: read that as `0`. Version 2 added the `context` of a feedback.
 
 Every response also names that version in an `X-Siteping-Protocol` header, errors and preflights included, and exposes it to the origins in `allowedOrigins` (`Access-Control-Expose-Headers`). It reaches a client that cannot list: a widget without the `apiKey` gets its `401` on `GET` with the header, and `OPTIONS` asks for no credentials. A server ignores what it does not know (see below), so a 1.x client reads the header before relying on a filter or a field a later version added, rather than send one an older server would drop without a word. A server without the header predates it: fall back to a list's `protocol`.
 
@@ -613,11 +650,11 @@ What 1.x keeps stable:
 - **`DELETE` carries a JSON body.** `fetch` sends it and every runtime the handler targets reads it, but HTTP gives such a body no defined meaning, and some proxies drop it — the request then answers `400`. Keep the endpoint behind a proxy that forwards it.
 - **Three `409`s, none worth a retry:** a feedback whose `clientId` another project already uses; a comment whose `clientId` is already used on another feedback; a `client` comment on a thread that holds 100 of them.
 - **Status codes and JSON shapes are the contract, `error` strings are not.** They are English and informational, and a minor release may reword one: branch on the status.
-- **Widget and dashboard 1.x need a 1.x server** — `@siteping/server` or `@siteping/adapter-prisma`, protocol 1. Within 1.x they use what a later protocol version adds only after reading `protocol`, so a newer widget keeps working against an older 1.x server.
+- **Widget and dashboard 1.x need a 1.x server** — `@siteping/server` or `@siteping/adapter-prisma`, protocol 1 or later. Within 1.x they use what a later protocol version adds only after reading `protocol`, so a newer widget keeps working against an older 1.x server.
 
 ### Validation limits worth knowing
 
-The whole body ≤ `maxBodyBytes` (4 MiB) · `message` ≤ 5000 chars · `annotations` ≤ 50 per feedback · comment `body` ≤ 5000 chars, 100 `client` comments per thread (`team` replies are not capped) · `screenshotDataUrl` ≤ 1.5 MB, JPEG/PNG/WebP only · `diagnostics` ≤ 50 console + 20 network entries · `projectName` ≤ 191 chars · `clientId` ≤ 191 chars and matches `[a-zA-Z0-9_-]+` · a record id a request names (`id`, `feedbackId`, `commentId`) ≤ 200 chars · `authorEmail` matches the same Unicode-aware pattern as the widget's identity modal (`françois@exemple.fr` is fine), so an address the modal accepts is never rejected here.
+The whole body ≤ `maxBodyBytes` (4 MiB) · `message` ≤ 5000 chars · `annotations` ≤ 50 per feedback · comment `body` ≤ 5000 chars, 100 `client` comments per thread (`team` replies are not capped) · `screenshotDataUrl` ≤ 1.5 MB, JPEG/PNG/WebP only · `diagnostics` ≤ 50 console + 20 network entries · `context` a JSON object, ≤ 16 KiB unless the store's `maxContextBytes` says otherwise, and ≤ 64 levels deep · `projectName` ≤ 191 chars · `clientId` ≤ 191 chars and matches `[a-zA-Z0-9_-]+` · a record id a request names (`id`, `feedbackId`, `commentId`) ≤ 200 chars · `authorEmail` matches the same Unicode-aware pattern as the widget's identity modal (`françois@exemple.fr` is fine), so an address the modal accepts is never rejected here.
 
 ## Webhooks
 
